@@ -1,10 +1,5 @@
+// Snake Party 3D — eat to grow, cut off your friends, be the biggest snake when time runs out.
 import * as THREE from 'three';
-import {
-  Vehicle, MovingEntity, Vision, MemorySystem, StateMachine, State,
-  WanderBehavior, SeekBehavior, EvadeBehavior, SeparationBehavior,
-  FuzzyModule, FuzzyVariable, FuzzyRule, FuzzyAND, LeftShoulderFuzzySet, RightShoulderFuzzySet,
-  Vector3 as YVec
-} from 'yuka';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -13,178 +8,39 @@ import { Net } from './net.js';
 import QRCode from 'qrcode';
 import './style.css';
 
-const canvas = document.getElementById('game');
-const scoreEl = document.getElementById('score');
-const bestEl = document.getElementById('best');
-const statusEl = document.getElementById('status');
-const overlay = document.getElementById('overlay');
-const overlayTitle = document.getElementById('overlayTitle');
-const overlayText = document.getElementById('overlayText');
-const startBtn = document.getElementById('start');
-const restartBtn = document.getElementById('restart');
-const btnLocal = document.getElementById('btnLocal');
-const btnHost = document.getElementById('btnHost');
-const btnJoin = document.getElementById('btnJoin');
-const roomLine = document.getElementById('roomLine');
-const lobbyEl = document.getElementById('lobby');
-const playersEl = document.getElementById('players');
-const qrPanel = document.getElementById('qrPanel');
-const qrCanvas = document.getElementById('qrCanvas');
-const qrUrl = document.getElementById('qrUrl');
-const qrClose = document.getElementById('qrClose');
-const touchpad = document.getElementById('touchpad');
-const rolePicker = document.getElementById('rolePicker');
-const roleHunterBtn = document.getElementById('roleHunter');
-const roleSpectateBtn = document.getElementById('roleSpectate');
-const hostPanel = document.getElementById('hostPanel');
-const hostRoomEl = document.getElementById('hostRoom');
-const hostPlayersEl = document.getElementById('hostPlayers');
-const beginBtn = document.getElementById('beginBtn');
-const viewToggle = document.getElementById('viewToggle');
-const flashEl = document.getElementById('flash');
-const bossHud = document.getElementById('bossHud');
-const bossFill = document.getElementById('bossFill');
-const timerEl = document.getElementById('timer');
-const bossPct = document.getElementById('bossPct');
-const nameInput = document.getElementById('nameInput');
-const classSel = document.getElementById('classSel');
-const hostClass = document.getElementById('hostClass');
-const playerHud = document.getElementById('playerHud');
-const phpFill = document.getElementById('phpFill');
-const phpText = document.getElementById('phpText');
-const dashFill = document.getElementById('dashFill');
-const respawnEl = document.getElementById('respawn');
-const bannerEl = document.getElementById('banner');
-const bossPhaseEl = document.getElementById('bossPhase');
-const dashBtn = document.getElementById('dashBtn');
-const menuClass = document.getElementById('menuClass');
-const menuClassWrap = document.getElementById('menuClassWrap');
-const howto = document.getElementById('howto');
+const $ = (id) => document.getElementById(id);
+const canvas = $('game');
+const flashEl = $('flash');
+const hudLen = $('hudLen');
+const hudKills = $('hudKills');
+const hudRank = $('hudRank');
+const hudBest = $('hudBest');
+const timerEl = $('timer');
+const boardEl = $('board');
+const feedEl = $('feed');
+const bannerEl = $('banner');
+const overlay = $('overlay');
+const overlayTitle = $('overlayTitle');
+const overlayText = $('overlayText');
+const howto = $('howto');
+const nameInput = $('nameInput');
+const menuBtns = $('menuBtns');
+const joinBtns = $('joinBtns');
+const resultsEl = $('results');
+const startBtn = $('start');
+const roomLine = $('roomLine');
+const hostPanel = $('hostPanel');
+const hostRoomEl = $('hostRoom');
+const hostPlayersEl = $('hostPlayers');
+const beginBtn = $('beginBtn');
+const qrPanel = $('qrPanel');
+const qrCanvas = $('qrCanvas');
+const qrUrl = $('qrUrl');
+const touchpad = $('touchpad');
+const boostBtn = $('boostBtn');
 const IS_TOUCH = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
-// --- Classes (unique hunters) ---
-const CLASSES = {
-  runner: { name: 'Runner', color: 0x4dd0ff, hp: 80, speed: 10.5, dps: 26, armor: 0, dashCd: 1.6, blurb: 'Fast striker, quick dash' },
-  warden: { name: 'Warden', color: 0xffb347, hp: 160, speed: 6.8, dps: 24, armor: 0.4, dashCd: 3.0, blurb: 'Tanky, shrugs off 40% damage' },
-  mender: { name: 'Mender', color: 0x4dff9d, hp: 100, speed: 7.6, dps: 16, armor: 0, dashCd: 2.4, blurb: 'Heals nearby allies' },
-  trapper: { name: 'Trapper', color: 0xc77dff, hp: 90, speed: 7.6, dps: 22, armor: 0, dashCd: 2.4, blurb: 'Hits slow the serpent' }
-};
-
-// --- Profiles (persisted on the server, reclaimable by name) ---
-let profile = { name: 'Hunter', classId: 'runner', level: 1, xp: 0, wins: 0 };
-try {
-  const saved = JSON.parse(localStorage.getItem('serpentProfile') || 'null');
-  if (saved && saved.name) profile = Object.assign(profile, saved);
-} catch { /* ignore */ }
-const peerProfiles = new Map(); // host: peerId -> { name, classId, level, hp, ... }
-
-// --- Match (PvE) state ---
-const MATCH_TIME = 180;
-const BOSS_BASE_HP = 6000;
-const HUNTER_REGEN = 10;          // hp/s while out of contact
-const REGEN_DELAY = 1.5;          // seconds after last hit before regen starts
-const BITE_DPS = 75;              // touching the head
-const BODY_DPS = 16;              // touching the body
-const TAIL_DPS = 6;               // touching the tail (weak spot)
-const HEAD_ZONE = 2;              // first N segments count as the head
-const TAIL_FRAC = 0.3;            // last 30% of segments are the weak spot
-const TAIL_MULT = 1.8;            // damage multiplier on the tail
-const HEAD_MULT = 0.4;            // damage multiplier on the armoured head
-const BOSS_CONTACT = 1.15;
-const DASH_TIME = 0.26;
-const DASH_MULT = 2.8;
-const TRAP_SLOW = 1.2;            // seconds of slow per trapper hit
-const MENDER_HEAL = 14;           // hp/s to allies within range
-const MENDER_RANGE = 4.5;
-const VENOM_WARN = 1.15;          // telegraph time before a venom blast
-const VENOM_RADIUS = 1.8;
-const VENOM_DMG = 42;
-const PHASES = [
-  { at: 1.0, name: 'Coiled', step: 140, venomEvery: 0 },
-  { at: 0.66, name: 'Enraged', step: 118, venomEvery: 5.5, venomCount: 1 },
-  { at: 0.33, name: 'Frenzied', step: 98, venomEvery: 3.4, venomCount: 2 }
-];
-let bossPhase = 0;
-let bossSlowUntil = 0;
-let nextVenomAt = 0;
-let bossFlash = 0;
-let matchStartTime = 0;
-const venoms = [];                // host: { x, z, t, mesh }
-const pendingDash = new Set();    // host: peerIds that asked to dash
-let bestKill = Number(localStorage.getItem('serpentBestKill') || 0);
-let respawnAt = 0;                // host: when the local hunter comes back
-const AI_ALLIES = 3;
-const AI_DMG_MULT = 0.5;          // AI allies help, but the player should carry the fight
-const dmgTotals = new Map();      // key -> { name, dmg }
-function addDmg(h, dmg) {
-  const key = h.human ? h.peerId : 'bots';
-  let e = dmgTotals.get(key);
-  if (!e) { e = { name: h.human ? (h.peerId === 'host' ? (profile.name || 'You') : (h.profileName || h.peerId)) : 'AI allies', dmg: 0 }; dmgTotals.set(key, e); }
-  e.dmg += dmg;
-}
-function damageReport() {
-  const rows = [...dmgTotals.values()].sort((a, b) => b.dmg - a.dmg);
-  if (!rows.length) return '';
-  return 'Damage — ' + rows.map(r => `${r.name}: ${Math.round(r.dmg)}`).join(' · ');
-}
-let bannerTimer = null;
-function showBanner(text) {
-  if (!bannerEl) return;
-  bannerEl.textContent = text;
-  bannerEl.classList.remove('show');
-  void bannerEl.offsetWidth; // restart the CSS animation
-  bannerEl.classList.add('show');
-  clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => bannerEl.classList.remove('show'), 2400);
-}
-function updateBestLabel() {
-  bestEl.textContent = 'Best: ' + (bestKill ? fmtTime(bestKill) : '—');
-}
-let bossHp = BOSS_BASE_HP;
-let bossMaxHp = BOSS_BASE_HP;
-let timeLeft = MATCH_TIME;
-let outcome = null;         // null | 'win' | 'lose'
-let hostHunter = null;
-let chapter = 1;
-
-// --- Networking state ---
-const net = new Net();
-let mode = 'local';              // 'local' | 'host' | 'client'
-let phase = 'menu';              // 'menu' | 'lobby' | 'playing' | 'over'
-let myId = '';
-let roomCode = '';
-const remoteInputs = new Map();  // host: peerId -> {x,z}
-const humanHunters = new Map();  // host: peerId -> hunter
-const activePeers = new Set();   // host: connected peer ids
-const peerRoles = new Map();     // host: peerId -> 'hunter' | 'spectator'
-const keysHeld = new Set();      // client: held movement keys
-let lastNetSend = 0;
-// client render pools
-let clientHunterMeshes = [];
-let clientPowerupMesh = null;
-let clientRole = null;       // client: 'hunter' | 'spectator'
-let clientSelfIndex = -1;    // index into clientHunterMeshes for this client's hunter
-let clientView = 'fpv';      // hunter client camera: 'fpv' | 'orbit'
-let clientPhase = 'menu';    // last phase reported by host (for HUD)
-const clientFacing = new THREE.Vector3(0, 0, -1);
-
-// --- Tuning ---
-const STEP_MS = 140;
-const SEGMENT_SIZE = 0.82;
-const RENDER_RADIUS = 22;
-const TRAIL_LENGTH = 90;
-const TRAIL_WIDTH = 0.42;
-const MAX_PARTICLES = 500;
-const HUNTER_MS = 650;
-const HUNTER_COUNT = 5;
-const FRUIT_GOOD = 6;
-const FRUIT_POISON = 3;
-const FRUIT_RING_MIN = 8;
-const FRUIT_RING_MAX = 16;
-const FRUIT_DESPAWN = 24;
-const HIDE_DURATION = 2.0;
-const HIDE_COOLDOWN = 4.0;
-
+const MAX_PARTICLES = 900;
 // --- Renderer ---
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -331,7 +187,6 @@ function updateWeather(dt, now) {
   if (flashEl) flashEl.style.opacity = (weather.lightning * 0.55).toFixed(3);
 }
 
-
 // --- Deterministic hash + noise ---
 function hash2(ix, iy) {
   let h = (ix * 374761393) ^ (iy * 668265263);
@@ -425,721 +280,6 @@ function makeCircleTexture() {
   ctx.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }
-
-// --- Snake ---
-const headGeo = new THREE.BoxGeometry(SEGMENT_SIZE, SEGMENT_SIZE, SEGMENT_SIZE);
-const bodyGeo = new THREE.BoxGeometry(SEGMENT_SIZE, SEGMENT_SIZE, SEGMENT_SIZE);
-
-const bodyMap = makeScaleTexture('#1b8a4a', '#34d06c');
-const bodyBump = makeScaleTexture('#000000', '#999999', true);
-const headMap = makeScaleTexture('#3ec46b', '#6bff9d');
-const headBump = makeScaleTexture('#000000', '#aaaaaa', true);
-
-const headMat = new THREE.MeshStandardMaterial({ map: headMap, bumpMap: headBump, bumpScale: 0.05, roughness: 0.35, metalness: 0.15, emissive: '#0e5a24', emissiveIntensity: 0.4 });
-const bodyMat = new THREE.MeshStandardMaterial({ map: bodyMap, bumpMap: bodyBump, bumpScale: 0.04, roughness: 0.5, metalness: 0.1, emissive: '#ff2a1a', emissiveIntensity: 0 });
-// The tail is the serpent's weak spot: give it a warm glow so players learn to flank.
-const tailMat = new THREE.MeshStandardMaterial({ map: bodyMap, bumpMap: bodyBump, bumpScale: 0.04, roughness: 0.4, metalness: 0.1, color: '#ffe7a0', emissive: '#ffb020', emissiveIntensity: 0.55 });
-function paintSegments() {
-  const ts = tailStart(segments.length);
-  for (let i = 1; i < segments.length; i++) {
-    const m = i >= ts ? tailMat : bodyMat;
-    if (segments[i].material !== m) segments[i].material = m;
-  }
-}
-
-const eyeWhiteGeo = new THREE.SphereGeometry(0.12, 16, 16);
-const pupilGeo = new THREE.SphereGeometry(0.055, 16, 16);
-const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-const pupilMat = new THREE.MeshBasicMaterial({ color: '#111111' });
-
-let segments = [];
-
-function createBodyMesh() {
-  const m = new THREE.Mesh(bodyGeo, bodyMat);
-  m.castShadow = true;
-  m.receiveShadow = true;
-  return m;
-}
-function createHeadMesh() {
-  const m = new THREE.Mesh(headGeo, headMat);
-  m.castShadow = true;
-  m.receiveShadow = true;
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(eyeWhiteGeo, eyeWhiteMat);
-    eye.position.set(side * 0.18, 0.16, SEGMENT_SIZE / 2 + 0.02);
-    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
-    pupil.position.set(side * 0.18, 0.16, SEGMENT_SIZE / 2 + 0.11);
-    m.add(eye, pupil);
-  }
-  return m;
-}
-function stripEyes(mesh) { for (const child of [...mesh.children]) mesh.remove(child); }
-
-// --- Terrain (infinite, instanced) ---
-const GROUND_CAP = 2200;
-const TREE_CAP = 800;
-const ROCK_CAP = 500;
-
-const groundMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 });
-const sandMat = new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1, metalness: 0 });
-const waterMat = new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.3, metalness: 0.2, emissive: '#0a2a3a', emissiveIntensity: 0.25 });
-
-const planeGeo = new THREE.PlaneGeometry(1, 1);
-const ground = new THREE.InstancedMesh(planeGeo, groundMat, GROUND_CAP);
-const sand = new THREE.InstancedMesh(planeGeo, sandMat, GROUND_CAP);
-const water = new THREE.InstancedMesh(planeGeo, waterMat, GROUND_CAP);
-
-const trunkGeo = new THREE.CylinderGeometry(0.09, 0.14, 0.9, 6);
-const trunkMat = new THREE.MeshStandardMaterial({ color: '#6b4a2b', roughness: 0.9 });
-const canopyGeo = new THREE.IcosahedronGeometry(0.55, 0);
-const canopyMat = new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true });
-const rockGeo = new THREE.DodecahedronGeometry(0.35, 0);
-const rockMat = new THREE.MeshStandardMaterial({ color: '#8a8f96', roughness: 0.9, flatShading: true });
-
-const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, TREE_CAP);
-const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, TREE_CAP);
-const rocks = new THREE.InstancedMesh(rockGeo, rockMat, ROCK_CAP);
-
-const FLAT_Q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
-const ONE = new THREE.Vector3(1, 1, 1);
-const _m = new THREE.Matrix4();
-const _p = new THREE.Vector3();
-const _q = new THREE.Quaternion();
-const _s = new THREE.Vector3();
-
-[ground, sand, water, trunks, canopies, rocks].forEach(m => {
-  m.castShadow = m !== ground && m !== sand && m !== water;
-  m.receiveShadow = true;
-  m.frustumCulled = false;
-  scene.add(m);
-});
-
-function groundType(moisture) {
-  if (moisture > 0.72) return 'water';
-  if (moisture > 0.67) return 'sand';
-  return 'grass';
-}
-function groundColor(type, m, e) {
-  if (type === 'water') return new THREE.Color(0.75 + e * 0.2, 0.85, 1.0);
-  if (type === 'sand') return new THREE.Color(0.8 + e * 0.15, 0.76 + e * 0.15, 0.6 + e * 0.1);
-  const lush = (m - 0.3) / 0.4;
-  const g = 0.35 + lush * 0.5;
-  return new THREE.Color(0.3 + g * 0.25, 0.55 + g * 0.4, 0.2 + g * 0.15).multiplyScalar(0.8 + e * 0.4);
-}
-
-function syncTerrain(cx, cy) {
-  const R = RENDER_RADIUS;
-  const gArr = [], sArr = [], wArr = [], tArr = [], rArr = [];
-  for (let y = cy - R; y <= cy + R; y++) {
-    for (let x = cx - R; x <= cx + R; x++) {
-      const m = fbm(x * 0.07, y * 0.07, 4);
-      const e = fbm(x * 0.12 + 137, y * 0.12 + 137, 3);
-      const type = groundType(m);
-      const col = groundColor(type, m, e);
-      (type === 'water' ? wArr : type === 'sand' ? sArr : gArr).push({ x, y, col });
-
-      if (type === 'grass') {
-        const h = hash2(x * 3 + 11, y * 3 + 7);
-        if (h < 0.10 && m > 0.32 && m < 0.7) {
-          tArr.push({ x, y, jx: hash2(x * 13, y * 13) - 0.5, jz: hash2(x * 31, y * 31) - 0.5, sc: 0.8 + hash2(x * 5, y * 5) * 0.7 });
-        } else if (h > 0.94) {
-          rArr.push({ x, y, jx: hash2(x * 17, y * 17) - 0.5, jz: hash2(x * 23, y * 23) - 0.5, rot: hash2(x, y) * Math.PI * 2, sc: 0.6 + hash2(x * 3, y * 3) * 0.8 });
-        }
-      }
-    }
-  }
-
-  const fillPlanes = (mesh, arr) => {
-    for (let i = 0; i < arr.length; i++) {
-      _p.set(arr[i].x, 0, arr[i].y);
-      _m.compose(_p, FLAT_Q, ONE);
-      mesh.setMatrixAt(i, _m);
-      mesh.setColorAt(i, arr[i].col);
-    }
-    mesh.count = arr.length;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  };
-  fillPlanes(ground, gArr);
-  fillPlanes(sand, sArr);
-  fillPlanes(water, wArr);
-
-  for (let i = 0; i < tArr.length; i++) {
-    const t = tArr[i];
-    _p.set(t.x + t.jx, 0.45, t.y + t.jz);
-    _m.compose(_p, _q.identity(), ONE);
-    trunks.setMatrixAt(i, _m);
-
-    _p.set(t.x + t.jx, 1.35, t.y + t.jz);
-    _s.setScalar(t.sc);
-    _m.compose(_p, _q.identity(), _s);
-    canopies.setMatrixAt(i, _m);
-    canopies.setColorAt(i, new THREE.Color(0.18 + hash2(t.x * 7, t.y * 7) * 0.15, 0.4 + hash2(t.x * 11, t.y * 11) * 0.3, 0.12));
-  }
-  trunks.count = canopies.count = tArr.length;
-  trunks.instanceMatrix.needsUpdate = true;
-  canopies.instanceMatrix.needsUpdate = true;
-  canopies.instanceColor.needsUpdate = true;
-
-  for (let i = 0; i < rArr.length; i++) {
-    const r = rArr[i];
-    _p.set(r.x + r.jx, 0.18, r.y + r.jz);
-    _q.setFromEuler(new THREE.Euler(0, r.rot, 0));
-    _s.setScalar(r.sc);
-    _m.compose(_p, _q, _s);
-    rocks.setMatrixAt(i, _m);
-  }
-  rocks.count = rArr.length;
-  rocks.instanceMatrix.needsUpdate = true;
-}
-
-// --- Fruit (good + poison) ---
-const fruitGoodGeo = new THREE.SphereGeometry(0.4, 24, 24);
-const fruitGoodMat = new THREE.MeshStandardMaterial({ color: '#ff5c3a', emissive: '#ff2e00', emissiveIntensity: 1.4, roughness: 0.2 });
-const fruitPoisonGeo = new THREE.IcosahedronGeometry(0.42, 1);
-const fruitPoisonMat = new THREE.MeshStandardMaterial({ color: '#1a0505', emissive: '#7a0000', emissiveIntensity: 1.1, roughness: 0.3, flatShading: true });
-
-const fruits = new Map();
-
-function makeFruit(kind) {
-  const good = kind === 'good';
-  const m = new THREE.Mesh(good ? fruitGoodGeo : fruitPoisonGeo, good ? fruitGoodMat : fruitPoisonMat);
-  m.castShadow = true;
-  m.userData.kind = kind;
-  return m;
-}
-function spawnFruitAt(x, y, kind) {
-  const key = x + ',' + y;
-  if (fruits.has(key)) return;
-  const m = makeFruit(kind);
-  m.position.set(x, 0.5, y);
-  scene.add(m);
-  fruits.set(key, { x, y, kind, mesh: m });
-}
-function removeFruit(key) {
-  const f = fruits.get(key);
-  if (f) { scene.remove(f.mesh); fruits.delete(key); }
-}
-function cellFree(x, y) {
-  if (snake.some(s => s.x === x && s.y === y)) return false;
-  if (fruits.has(x + ',' + y)) return false;
-  if (hunters.some(h => h.cell.x === x && h.cell.y === y)) return false;
-  return true;
-}
-function syncFruit(cx, cy) {
-  for (const [key, f] of fruits) {
-    if (Math.abs(f.x - cx) > FRUIT_DESPAWN || Math.abs(f.y - cy) > FRUIT_DESPAWN) removeFruit(key);
-  }
-  const count = kind => [...fruits.values()].filter(f => f.kind === kind).length;
-  let good = count('good'), poison = count('poison');
-  let guard = 0;
-  while ((good < FRUIT_GOOD || poison < FRUIT_POISON) && guard++ < 500) {
-    const ang = Math.random() * Math.PI * 2;
-    const rad = FRUIT_RING_MIN + Math.random() * (FRUIT_RING_MAX - FRUIT_RING_MIN);
-    const x = Math.round(cx + Math.cos(ang) * rad);
-    const y = Math.round(cy + Math.sin(ang) * rad);
-    if (!cellFree(x, y)) continue;
-    const kind = good < FRUIT_GOOD ? 'good' : 'poison';
-    spawnFruitAt(x, y, kind);
-    if (kind === 'good') good++; else poison++;
-  }
-}
-
-// --- Hunters (minecraft-style people, now hostile) ---
-const SKIN = ['#f1c27d', '#e0ac69', '#8d5524', '#c68642', '#ffdbac'];
-const SHIRT = ['#e74c3c', '#3498db', '#f1c40f', '#9b59b6', '#1abc9c', '#e67e22'];
-const PANTS = ['#34495e', '#2c3e50', '#5d4037', '#455a64'];
-const HAIR = ['#3a2a1a', '#1a1a1a', '#5b3a1a'];
-function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
-
-const hpBarBgMat = new THREE.SpriteMaterial({ color: 0x0a0c10, transparent: true, opacity: 0.75, depthWrite: false });
-function attachHpBar(g) {
-  const bg = new THREE.Sprite(hpBarBgMat);
-  bg.scale.set(0.62, 0.075, 1);
-  bg.position.y = 1.02;
-  const fill = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x4dff88, depthWrite: false }));
-  fill.scale.set(0.6, 0.055, 1);
-  fill.position.y = 1.02;
-  bg.renderOrder = 10; fill.renderOrder = 11;
-  g.add(bg, fill);
-  g.userData.hpBg = bg;
-  g.userData.hpFill = fill;
-}
-// Sprites anchor in screen space, so shift the anchor to keep the bar left-aligned.
-function setHpBar(g, pct, isSelf) {
-  const fill = g.userData.hpFill;
-  if (!fill) return;
-  const p = Math.max(0.01, Math.min(1, pct));
-  fill.scale.x = 0.6 * p;
-  fill.center.set(0.5 / p, 0.5);
-  fill.material.color.set(p > 0.5 ? 0x4dff88 : p > 0.25 ? 0xffd23a : 0xff4d4d);
-  const show = !isSelf || p < 0.999;
-  fill.visible = g.userData.hpBg.visible = show;
-}
-
-function buildVillager(shirtColor) {
-  const g = new THREE.Group();
-  const skinMat = new THREE.MeshStandardMaterial({ color: pick(SKIN), roughness: 0.6 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor ?? pick(SHIRT), roughness: 0.7 });
-  g.userData.shirtMat = shirtMat;
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pick(PANTS), roughness: 0.7 });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#111111' });
-
-  const legGeo = new THREE.BoxGeometry(0.14, 0.22, 0.14);
-  const legL = new THREE.Mesh(legGeo, pantsMat); legL.position.set(-0.09, 0.11, 0);
-  const legR = new THREE.Mesh(legGeo, pantsMat); legR.position.set(0.09, 0.11, 0);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.26, 0.16), shirtMat); body.position.y = 0.35;
-  const armGeo = new THREE.BoxGeometry(0.1, 0.24, 0.1);
-  const armL = new THREE.Mesh(armGeo, shirtMat); armL.position.set(-0.22, 0.36, 0);
-  const armR = new THREE.Mesh(armGeo, shirtMat); armR.position.set(0.22, 0.36, 0);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), skinMat); head.position.y = 0.62;
-  const eyeGeo = new THREE.BoxGeometry(0.05, 0.05, 0.02);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat); eyeL.position.set(-0.05, 0.64, 0.125);
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat); eyeR.position.set(0.05, 0.64, 0.125);
-  const hair = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.26), new THREE.MeshStandardMaterial({ color: pick(HAIR) }));
-  hair.position.y = 0.76;
-  g.add(legL, legR, body, armL, armR, head, eyeL, eyeR, hair);
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  g.userData.parts = { legL, legR, armL, armR };
-  attachHpBar(g);
-  return g;
-}
-// Simple walk cycle: swing arms/legs by speed.
-function animateVillager(g, speed, t) {
-  const p = g.userData.parts;
-  if (!p) return;
-  const amp = Math.min(1, speed / 6) * 0.7;
-  const s = Math.sin(t * 12) * amp;
-  p.legL.rotation.x = s; p.legR.rotation.x = -s;
-  p.armL.rotation.x = -s; p.armR.rotation.x = s;
-}
-
-let hunters = [];
-let boss = null;
-let nextBossAt = 40;
-
-// --- Yuka-backed hunters: steering + FSM + vision/memory + A* + fuzzy threat ---
-const CONTACT_NORMAL = 0.95;
-const CONTACT_BOSS = 1.7;
-const HUNTER_MAXSPEED = 4.2;
-const BOSS_MAXSPEED = 3.2;
-const VISION_RANGE = 16;
-const MEMORY_SPAN = 2.5;
-
-// Shared "evader" entity representing the snake head to Yuka.
-const headAgent = new MovingEntity();
-const _headPoint = new YVec();
-let _lastHeadX = 0, _lastHeadZ = 0;
-
-// FSM states just record the current mode on the hunter (owner).
-class ModeState extends State {
-  constructor(id) { super(); this.id = id; }
-  execute(owner) { owner.mode = this.id; }
-}
-
-// Fuzzy "flee vs engage" decision from size advantage + distance.
-const fuzzyMod = (() => {
-  const m = new FuzzyModule();
-  const rel = new FuzzyVariable();
-  rel.add(new LeftShoulderFuzzySet(-20, -20, 0));   // snake weaker
-  rel.add(new RightShoulderFuzzySet(0, 20, 20));    // snake stronger
-  m.addFLV('relative', rel);
-  const dist = new FuzzyVariable();
-  dist.add(new LeftShoulderFuzzySet(0, 0, 12));     // near
-  dist.add(new RightShoulderFuzzySet(8, 25, 25));   // far
-  m.addFLV('distance', dist);
-  const out = new FuzzyVariable();
-  out.add(new LeftShoulderFuzzySet(0, 0, 0.5));     // engage
-  out.add(new RightShoulderFuzzySet(0.5, 1, 1));    // retreat
-  m.addFLV('flee', out);
-  m.addRule(new FuzzyRule(rel.fuzzySets[1], out.fuzzySets[1]));                       // stronger -> retreat
-  m.addRule(new FuzzyRule(new FuzzyAND(rel.fuzzySets[0], dist.fuzzySets[0]), out.fuzzySets[0])); // weaker+near -> engage
-  m.addRule(new FuzzyRule(dist.fuzzySets[1], out.fuzzySets[1]));                      // far -> retreat
-  return m;
-})();
-
-function evalFlee(adv, d) {
-  const a = Math.max(-20, Math.min(20, adv));
-  const dd = Math.max(0, Math.min(25, d));
-  fuzzyMod.fuzzify('relative', a);
-  fuzzyMod.fuzzify('distance', dd);
-  return fuzzyMod.defuzzify('flee');
-}
-
-// Deterministic, A* grid pathfinding (water blocked) over a local window.
-function cellPassable(x, y) {
-  return groundType(fbm(x * 0.07, y * 0.07, 4)) !== 'water';
-}
-// Trees/rocks (matching the props syncTerrain draws) block line of sight.
-function cellBlocksSight(x, y) {
-  const m = fbm(x * 0.07, y * 0.07, 4);
-  if (groundType(m) !== 'grass') return false;
-  const h = hash2(x * 3 + 11, y * 3 + 7);
-  if (h < 0.10 && m > 0.32 && m < 0.7) return true;
-  if (h > 0.94) return true;
-  return false;
-}
-function hasLineOfSight(ax, az, bx, bz) {
-  const dx = bx - ax, dz = bz - az;
-  const dist = Math.hypot(dx, dz);
-  const steps = Math.ceil(dist);
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    if (cellBlocksSight(Math.round(ax + dx * t), Math.round(az + dz * t))) return false;
-  }
-  return true;
-}
-function findPath(sx, sy, tx, ty) {
-  const R = 14;
-  const minX = Math.min(sx, tx) - R, maxX = Math.max(sx, tx) + R;
-  const minY = Math.min(sy, ty) - R, maxY = Math.max(sy, ty) + R;
-  const key = (x, y) => x + ',' + y;
-  const startKey = key(sx, sy);
-  const gScore = new Map([[startKey, 0]]);
-  const came = new Map();
-  const open = [{ x: sx, y: sy, f: Math.hypot(sx - tx, sy - ty) }];
-  const closed = new Set();
-  const H = (x, y) => Math.hypot(x - tx, y - ty);
-  let iter = 0;
-  while (open.length && iter++ < 5000) {
-    let bi = 0;
-    for (let i = 1; i < open.length; i++) if (open[i].f < open[bi].f) bi = i;
-    const cur = open.splice(bi, 1)[0];
-    const ck = key(cur.x, cur.y);
-    if (cur.x === tx && cur.y === ty) {
-      const path = [];
-      let k = ck;
-      while (k !== startKey && came.has(k)) {
-        const parts = k.split(',');
-        path.push({ x: +parts[0], z: +parts[1] });
-        k = came.get(k);
-      }
-      return path.reverse();
-    }
-    if (closed.has(ck)) continue;
-    closed.add(ck);
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = cur.x + dx, ny = cur.y + dy;
-      if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-      if (!cellPassable(nx, ny)) continue;
-      const nk = key(nx, ny);
-      if (closed.has(nk)) continue;
-      const ng = (gScore.get(ck) ?? Infinity) + 1;
-      if (ng < (gScore.get(nk) ?? Infinity)) {
-        gScore.set(nk, ng);
-        came.set(nk, ck);
-        open.push({ x: nx, y: ny, f: ng + H(nx, ny) });
-      }
-    }
-  }
-  return [];
-}
-
-function createHunter(size, isBoss, radiusMin = 12, radiusMax = 20, classId = null) {
-  const preCid = classId || ['runner', 'warden', 'mender', 'trapper'][Math.floor(Math.random() * 4)];
-  const group = buildVillager(CLASSES[preCid].color);
-  const scale = 1.6;
-  group.scale.setScalar(scale);
-
-  let cell = { x: 0, y: 0 };
-  let tries = 0;
-  do {
-    const ang = Math.random() * Math.PI * 2;
-    const rad = radiusMin + Math.random() * (radiusMax - radiusMin);
-    cell = { x: Math.round(snake[0].x + Math.cos(ang) * rad), y: Math.round(snake[0].y + Math.sin(ang) * rad) };
-    tries++;
-  } while (tries < 100 && !cellFree(cell.x, cell.y));
-
-  scene.add(group);
-
-  const cid = preCid;
-  const cls = CLASSES[cid];
-
-  const vehicle = new Vehicle();
-  vehicle.position.set(cell.x, 0, cell.y);
-  vehicle.maxSpeed = cls.speed;
-  vehicle.maxForce = 22;
-  vehicle.updateOrientation = true;
-
-  const wander = new WanderBehavior(2, 4, 4);
-  const seek = new SeekBehavior();
-  const evade = new EvadeBehavior(headAgent, 16, 1.2);
-  const separation = new SeparationBehavior();
-  separation.weight = 1.4;
-  vehicle.steering.add(wander).add(seek).add(evade).add(separation);
-
-  const vision = new Vision(vehicle);
-  vision.range = VISION_RANGE;
-  vision.fieldOfView = 2.5;
-
-  const memory = new MemorySystem(vehicle);
-  memory.memorySpan = MEMORY_SPAN;
-  memory.createRecord(headAgent);
-
-  const machine = new StateMachine();
-  machine.owner = null;
-  const h = {
-    group, vehicle, size, level: 1, isBoss,
-    wander, seek, evade, separation, vision, memory, machine,
-    mode: 'patrol', cell: { x: cell.x, y: cell.y },
-    nextPathAt: 0, path: [], dead: false,
-    slotAngle: Math.random() * Math.PI * 2,
-    classId: cid, maxHp: cls.hp, hp: cls.hp, dps: cls.dps, armor: cls.armor,
-    dashCd: cls.dashCd, dashReadyAt: 0, dashUntil: 0, dashDir: { x: 0, z: 0 },
-    lastHitAt: -10, dmgDealt: 0, targetSeg: 0.5 + Math.random() * 0.45, retargetAt: 0,
-    name: 'Bot ' + cls.name
-  };
-  machine.owner = h;
-  machine.add('patrol', new ModeState('patrol'));
-  machine.add('chase', new ModeState('chase'));
-  machine.add('flee', new ModeState('flee'));
-  machine.changeTo('chase');
-
-  h.wander.active = false;
-  h.seek.active = true;
-  h.evade.active = false;
-
-  group.position.set(cell.x, 0, cell.y);
-  return h;
-}
-
-function spawnHostPlayer(rMin = 4, rMax = 7) {
-  const h = createHunter(6, false, rMin, rMax, profile.classId || 'runner');
-  h.human = true;
-  h.peerId = 'host';
-  h.name = profile.name || 'You';
-  h.wander.active = false;
-  h.seek.active = true;
-  h.evade.active = false;
-  hunters.push(h);
-  humanHunters.set('host', h);
-  hostHunter = h;
-  return h;
-}
-
-function syncHunters(cx, cy) {
-  for (let i = hunters.length - 1; i >= 0; i--) {
-    const h = hunters[i];
-    if (h.human) continue;
-    if (Math.abs(h.cell.x - cx) > 40 || Math.abs(h.cell.y - cy) > 40) {
-      scene.remove(h.group);
-      hunters.splice(i, 1);
-    }
-  }
-  let aiCount = 0;
-  for (const h of hunters) if (!h.human) aiCount++;
-  while (aiCount < HUNTER_COUNT) {
-    const target = snake.length + Math.floor(Math.random() * 6 - 2);
-    hunters.push(createHunter(Math.max(3, target), false));
-    aiCount++;
-  }
-}
-
-function nearestSegment(px, pz) {
-  let bi = -1, bd = Infinity;
-  for (let i = 0; i < segments.length; i++) {
-    const sp = segments[i].position;
-    const d = Math.hypot(sp.x - px, sp.z - pz);
-    if (d < bd) { bd = d; bi = i; }
-  }
-  return { i: bi, d: bd };
-}
-function tailStart(n = segments.length) { return Math.max(HEAD_ZONE + 1, Math.floor(n * (1 - TAIL_FRAC))); }
-
-function startDash(h, dx, dz) {
-  if (gameTime < h.dashReadyAt || h.dead) return false;
-  const l = Math.hypot(dx, dz);
-  if (l < 0.01) {
-    // no input: dash the way we're facing
-    const v = h.vehicle.velocity;
-    const vl = Math.hypot(v.x, v.z);
-    if (vl < 0.01) { dx = 0; dz = -1; } else { dx = v.x / vl; dz = v.z / vl; }
-  } else { dx /= l; dz /= l; }
-  h.dashDir = { x: dx, z: dz };
-  h.dashUntil = gameTime + DASH_TIME;
-  h.dashReadyAt = gameTime + h.dashCd;
-  spawnBurst(new THREE.Vector3(h.vehicle.position.x, 0.4, h.vehicle.position.z), CLASSES[h.classId].color, 14, 3, 0.35);
-  if (h.peerId === 'host') soundDash();
-  return true;
-}
-function isDashing(h) { return h.dashUntil > gameTime; }
-
-function updateHunters(gdt) {
-  const head = segments[0].position;
-  const hx = head.x, hz = head.z;
-
-  headAgent.position.set(hx, 0, hz);
-  headAgent.velocity.set(
-    gdt > 0 ? (hx - _lastHeadX) / gdt : 0,
-    0,
-    gdt > 0 ? (hz - _lastHeadZ) / gdt : 0
-  );
-  _lastHeadX = hx; _lastHeadZ = hz;
-
-  const all = boss ? hunters.concat([boss]) : hunters.slice();
-  const vehicles = all.map(h => h.vehicle);
-  const n = segments.length;
-  const ts = tailStart(n);
-
-  for (const h of all) {
-    if (h.dead) continue;
-    const cls = CLASSES[h.classId] || CLASSES.runner;
-    h.wander.active = false;
-    h.evade.active = false;
-    h.seek.active = true;
-    const px = h.vehicle.position.x, pz = h.vehicle.position.z;
-
-    if (h.human) {
-      // Human-controlled hunter: movement comes from the player's input.
-      const inp = remoteInputs.get(h.peerId) || { x: 0, z: 0 };
-      if (pendingDash.has(h.peerId)) { pendingDash.delete(h.peerId); startDash(h, inp.x, inp.z); }
-      const sp = Math.hypot(inp.x, inp.z);
-      if (isDashing(h)) {
-        h.seek.target.set(px + h.dashDir.x * 6, 0, pz + h.dashDir.z * 6);
-      } else if (sp > 0.01) {
-        h.seek.target.set(px + (inp.x / sp) * 3, 0, pz + (inp.z / sp) * 3);
-      } else {
-        h.seek.target.set(px, 0, pz);
-      }
-    } else if (phase === 'playing') {
-      // AI: go for the weak tail, dodge away from the head and from venom.
-      const headDist = Math.hypot(hx - px, hz - pz);
-      let threat = null;
-      if (headDist < 2.6) threat = { x: hx, z: hz };
-      for (const v of venoms) {
-        if (Math.hypot(v.x - px, v.z - pz) < VENOM_RADIUS + 0.4) { threat = { x: v.x, z: v.z }; break; }
-      }
-      if (threat && gameTime >= h.dashReadyAt && Math.random() < 0.6) {
-        startDash(h, px - threat.x, pz - threat.z);
-      }
-      if (gameTime >= h.retargetAt) {
-        h.targetSeg = 0.45 + Math.random() * 0.55;
-        h.retargetAt = gameTime + 3 + Math.random() * 3;
-      }
-      const ti = Math.min(n - 1, Math.max(ts - 2, Math.floor(h.targetSeg * (n - 1))));
-      const tp = segments[ti].position;
-      let gx = tp.x, gz = tp.z;
-      if (isDashing(h)) {
-        gx = px + h.dashDir.x * 6; gz = pz + h.dashDir.z * 6;
-        h.seek.target.set(gx, 0, gz);
-      } else if (threat) {
-        const dx = px - threat.x, dz = pz - threat.z, l = Math.hypot(dx, dz) || 1;
-        h.seek.target.set(px + dx / l * 4, 0, pz + dz / l * 4);
-      } else {
-        const ang = h.slotAngle + gameTime * 0.35;
-        gx += Math.cos(ang) * 0.7; gz += Math.sin(ang) * 0.7;
-        const dist = Math.hypot(gx - px, gz - pz);
-        if (dist > 3) {
-          if (gameTime >= h.nextPathAt) {
-            h.path = findPath(Math.round(px), Math.round(pz), Math.round(gx), Math.round(gz));
-            h.nextPathAt = gameTime + 0.35;
-          }
-          const wp = h.path.length ? h.path[Math.min(3, h.path.length - 1)] : { x: gx, z: gz };
-          h.seek.target.set(wp.x, 0, wp.z);
-        } else {
-          h.seek.target.set(gx, 0, gz);
-        }
-      }
-    } else {
-      h.seek.target.set(px, 0, pz); // idle in lobby
-    }
-
-    const dashing = isDashing(h);
-    h.vehicle.maxSpeed = cls.speed * (dashing ? DASH_MULT : 1);
-    h.vehicle.maxForce = dashing ? 120 : 22;
-    h.vehicle.neighbors = vehicles.filter(v => v !== h.vehicle);
-  }
-
-  for (const h of all) {
-    if (h.dead) continue;
-    h.vehicle.update(gdt);
-
-    const v = h.vehicle;
-    h.group.position.set(v.position.x, 0, v.position.z);
-    const sp = v.getSpeed();
-    if (sp > 0.05) h.group.rotation.y = Math.atan2(v.velocity.x, v.velocity.z);
-    h.group.position.y = Math.abs(Math.sin(gameTime * 8 + v.position.x)) * 0.05;
-    animateVillager(h.group, sp, gameTime + v.position.x);
-    setHpBar(h.group, h.hp / h.maxHp, h === hostHunter);
-
-    h.cell.x = Math.round(v.position.x);
-    h.cell.y = Math.round(v.position.z);
-  }
-}
-
-function resolveContact(h) {
-  if (h.dead) return;
-  if (isHidden()) return;
-  if (snake.length > h.size) {
-    eatHunter(h);
-  } else if (!isActive('shield')) {
-    gameOver();
-  }
-}
-
-function eatHunter(h) {
-  h.dead = true;
-  score += h.size * (h.isBoss ? 5 : 2);
-  pendingGrowth += h.size;
-  scoreEl.textContent = 'Score: ' + score;
-  spawnBurst(new THREE.Vector3(h.cell.x, 0.8, h.cell.y), h.isBoss ? 0xffd23a : 0x4dff88, h.isBoss ? 120 : 50, 7, 1);
-  addShake(h.isBoss ? 0.4 : 0.12);
-  soundVillager();
-
-  if (h.isBoss) {
-    scene.remove(h.group);
-    boss = null;
-    nextBossAt = gameTime + 30;
-  } else if (h.human) {
-    const idx = hunters.indexOf(h);
-    scene.remove(h.group);
-    if (idx >= 0) hunters.splice(idx, 1);
-    humanHunters.delete(h.peerId);
-    remoteInputs.delete(h.peerId);
-    setTimeout(() => {
-      if (activePeers.has(h.peerId) && !humanHunters.has(h.peerId)) createHumanHunter(h.peerId);
-    }, 1500);
-  } else {
-    const idx = hunters.indexOf(h);
-    scene.remove(h.group);
-    if (idx >= 0) hunters.splice(idx, 1);
-    hunters.push(createHunter(Math.max(3, snake.length + Math.floor(Math.random() * 6 - 2)), false));
-  }
-}
-
-// --- Power-ups ---
-const POWERUP_DEFS = {
-  speed: { color: 0xffd23a, name: 'Speed', dur: 6 },
-  shield: { color: 0x4dd0ff, name: 'Shield', dur: 5 },
-  frenzy: { color: 0xff4dc4, name: 'Frenzy', dur: 6 }
-};
-let powerup = null;
-let nextPowerupAt = 12;
-
-function spawnPowerup() {
-  const type = pick(Object.keys(POWERUP_DEFS));
-  const def = POWERUP_DEFS[type];
-  let x = 0, y = 0, tries = 0;
-  do {
-    const ang = Math.random() * Math.PI * 2;
-    const rad = 6 + Math.random() * 8;
-    x = Math.round(snake[0].x + Math.cos(ang) * rad);
-    y = Math.round(snake[0].y + Math.sin(ang) * rad);
-    tries++;
-  } while (tries < 100 && !cellFree(x, y));
-
-  const mesh = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.4, 0),
-    new THREE.MeshStandardMaterial({ color: def.color, emissive: def.color, emissiveIntensity: 1.6, roughness: 0.2 })
-  );
-  const light = new THREE.PointLight(def.color, 12, 6, 2);
-  mesh.position.set(x, 0.7, y);
-  mesh.add(light);
-  scene.add(mesh);
-  powerup = { type, mesh, cell: { x, y }, expiresAt: gameTime + 8 };
-}
-function removePowerup() { if (!powerup) return; scene.remove(powerup.mesh); powerup = null; }
-
 // --- Particles ---
 const particlePos = new Float32Array(MAX_PARTICLES * 3);
 const particleCol = new Float32Array(MAX_PARTICLES * 3);
@@ -1196,69 +336,6 @@ function updateParticles(gdt) {
   particleGeo.attributes.color.needsUpdate = true;
 }
 
-// --- Glow trail (dimmed) ---
-const trailHistory = [];
-const trailGeo = new THREE.BufferGeometry();
-const trailPositions = new Float32Array(TRAIL_LENGTH * 2 * 3);
-const trailUVs = new Float32Array(TRAIL_LENGTH * 2 * 2);
-const trailIndices = [];
-for (let i = 0; i < TRAIL_LENGTH - 1; i++) {
-  const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
-  trailIndices.push(a, b, c, b, d, c);
-}
-trailGeo.setIndex(trailIndices);
-trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3).setUsage(THREE.DynamicDrawUsage));
-trailGeo.setAttribute('uv', new THREE.BufferAttribute(trailUVs, 2).setUsage(THREE.DynamicDrawUsage));
-
-function makeTrailTexture() {
-  const c = document.createElement('canvas');
-  c.width = 16; c.height = 128;
-  const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 0, 128);
-  g.addColorStop(0, 'rgba(255,255,255,0)');
-  g.addColorStop(0.12, 'rgba(255,255,255,0.25)');
-  g.addColorStop(0.4, 'rgba(255,255,255,0.06)');
-  g.addColorStop(1, 'rgba(255,255,255,1)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 16, 128);
-  return new THREE.CanvasTexture(c);
-}
-
-const trailMat = new THREE.MeshBasicMaterial({
-  map: makeTrailTexture(), color: 0x2a7a3f, transparent: true,
-  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
-});
-const trail = new THREE.Mesh(trailGeo, trailMat);
-trail.frustumCulled = false;
-scene.add(trail);
-
-function updateTrail() {
-  const head = segments[0].position;
-  trailHistory.push(new THREE.Vector3(head.x, 0.05, head.z));
-  if (trailHistory.length > TRAIL_LENGTH) trailHistory.shift();
-  const n = trailHistory.length;
-  if (n < 2) return;
-  let vi = 0;
-  for (let i = 0; i < n; i++) {
-    const p = trailHistory[i];
-    const v = i / (n - 1);
-    const w = TRAIL_WIDTH * Math.pow(1 - v, 1.6);
-    const prevP = trailHistory[Math.max(0, i - 1)];
-    const nextP = trailHistory[Math.min(n - 1, i + 1)];
-    let dx = nextP.x - prevP.x, dz = nextP.z - prevP.z;
-    const len = Math.hypot(dx, dz) || 1;
-    dx /= len; dz /= len;
-    const px = -dz, pz = dx;
-    trailPositions[vi++] = p.x + px * w; trailPositions[vi++] = p.y; trailPositions[vi++] = p.z + pz * w;
-    trailPositions[vi++] = p.x - px * w; trailPositions[vi++] = p.y; trailPositions[vi++] = p.z - pz * w;
-    trailUVs[i * 4 + 0] = 0; trailUVs[i * 4 + 1] = v;
-    trailUVs[i * 4 + 2] = 1; trailUVs[i * 4 + 3] = v;
-  }
-  trailGeo.attributes.position.needsUpdate = true;
-  trailGeo.attributes.uv.needsUpdate = true;
-  trailGeo.setDrawRange(0, (n - 1) * 6);
-}
-
 // --- Audio ---
 let audioCtx = null;
 function ensureAudio() {
@@ -1281,562 +358,620 @@ function blip({ freq, endFreq, dur, type = 'sine', vol = 0.15, delay = 0 }) {
   osc.stop(t + dur + 0.03);
 }
 const soundEat = () => blip({ freq: 440, endFreq: 920, dur: 0.12, type: 'square', vol: 0.1 });
-const soundVillager = () => {
+
+scene.fog = new THREE.Fog('#3c4855', 26, 62);
+
+const soundTurn = () => blip({ freq: 520, dur: 0.03, type: 'square', vol: 0.025 });
+const soundTick = () => blip({ freq: 660, dur: 0.12, type: 'triangle', vol: 0.12 });
+const soundGo = () => blip({ freq: 990, endFreq: 1320, dur: 0.25, type: 'triangle', vol: 0.14 });
+const soundDie = () => blip({ freq: 320, endFreq: 55, dur: 0.7, type: 'sawtooth', vol: 0.18 });
+const soundKill = () => {
   blip({ freq: 523, dur: 0.08, type: 'triangle', vol: 0.12 });
-  blip({ freq: 659, dur: 0.08, type: 'triangle', vol: 0.12, delay: 0.07 });
-  blip({ freq: 784, endFreq: 1046, dur: 0.14, type: 'triangle', vol: 0.14, delay: 0.14 });
-};
-const soundPoison = () => blip({ freq: 180, endFreq: 40, dur: 0.4, type: 'sawtooth', vol: 0.2 });
-const soundPowerup = () => {
-  blip({ freq: 660, dur: 0.1, type: 'square', vol: 0.12 });
-  blip({ freq: 880, dur: 0.1, type: 'square', vol: 0.12, delay: 0.08 });
-  blip({ freq: 1320, dur: 0.16, type: 'square', vol: 0.12, delay: 0.16 });
-};
-const soundDeath = () => blip({ freq: 320, endFreq: 55, dur: 0.7, type: 'sawtooth', vol: 0.2 });
-const soundHide = () => blip({ freq: 200, endFreq: 120, dur: 0.25, type: 'sine', vol: 0.1 });
-const soundDash = () => blip({ freq: 300, endFreq: 900, dur: 0.14, type: 'triangle', vol: 0.09 });
-const soundHurt = () => blip({ freq: 220, endFreq: 110, dur: 0.12, type: 'square', vol: 0.08 });
-const soundVenom = () => blip({ freq: 140, endFreq: 50, dur: 0.35, type: 'sawtooth', vol: 0.12 });
-const soundRoar = () => {
-  blip({ freq: 90, endFreq: 45, dur: 0.9, type: 'sawtooth', vol: 0.22 });
-  blip({ freq: 135, endFreq: 60, dur: 0.8, type: 'square', vol: 0.08, delay: 0.05 });
+  blip({ freq: 784, endFreq: 1046, dur: 0.16, type: 'triangle', vol: 0.13, delay: 0.08 });
 };
 const soundWin = () => [523, 659, 784, 1046].forEach((f, i) => blip({ freq: f, dur: 0.22, type: 'triangle', vol: 0.13, delay: i * 0.12 }));
-let lastHurtSound = 0;
 
-// --- Game state ---
-let snake = [];
-let prev = [];
-let dir = { x: 1, y: 0 };
-let nextDir = { x: 1, y: 0 };
-let score = 0;
-let pendingGrowth = 0;
-let best = Number(localStorage.getItem('snake3dBest') || 0);
-let running = false;
-let paused = false;
-let acc = 0;
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+const A = 18;                 // arena half-size: cells -A..A
+const STEP = 0.13;            // seconds per cell
+const BOOST_STEP = 0.075;     // seconds per cell while boosting
+const BOOST_BURN = 0.4;       // boosting costs one segment this often
+const MIN_BOOST_LEN = 6;
+const START_LEN = 4;
+const RESPAWN = 2.5;
+const SHIELD = 1.6;           // spawn protection (ghost through snakes)
+const ROUND_TIME = 120;
+const COUNTDOWN = 3;
+const SEG_CAP = 600;
+const PALETTE = [0x4dff88, 0x4dd0ff, 0xffb347, 0xff5ca8, 0xc77dff, 0xffe14d, 0xff6a4d, 0x7dffef];
+const FRUIT_COLOR = 0xff5c3a;
+const BOT_NAMES = ['Viper', 'Noodle', 'Slinky', 'Mamba', 'Zigzag', 'Pretzel', 'Wiggles', 'Sir Hiss'];
+const DIRS = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+const key = (x, y) => x + ',' + y;
+const inArena = (x, y) => Math.abs(x) <= A && Math.abs(y) <= A;
+const hex = (c) => '#' + c.toString(16).padStart(6, '0');
+
+// ---------------------------------------------------------------------------
+// World: checkerboard arena, glowing walls, scenery outside
+// ---------------------------------------------------------------------------
+const OUT = 18;
+const SPAN = A + OUT;
+const CELLS = (2 * SPAN + 1) ** 2;
+const FLAT_Q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+const ONE = new THREE.Vector3(1, 1, 1);
+const _m = new THREE.Matrix4();
+const _p = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _s = new THREE.Vector3();
+const _c = new THREE.Color();
+
+function buildWorld() {
+  const planeGeo = new THREE.PlaneGeometry(1, 1);
+  const ground = new THREE.InstancedMesh(planeGeo, new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 }), CELLS);
+  const water = new THREE.InstancedMesh(planeGeo, new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.3, metalness: 0.2, emissive: '#0a2a3a', emissiveIntensity: 0.25 }), CELLS);
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.14, 0.9, 6), new THREE.MeshStandardMaterial({ color: '#6b4a2b', roughness: 0.9 }), 2000);
+  const canopies = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.55, 0), new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), 2000);
+  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.35, 0), new THREE.MeshStandardMaterial({ color: '#8a8f96', roughness: 0.9, flatShading: true }), 1000);
+  let g = 0, w = 0, t = 0, r = 0;
+  for (let y = -SPAN; y <= SPAN; y++) {
+    for (let x = -SPAN; x <= SPAN; x++) {
+      const m = fbm(x * 0.07, y * 0.07, 4);
+      const e = fbm(x * 0.12 + 137, y * 0.12 + 137, 3);
+      const edge = Math.max(Math.abs(x), Math.abs(y)) - A; // >0 outside the arena
+      _p.set(x, 0, y);
+      _m.compose(_p, FLAT_Q, ONE);
+      if (edge <= 0) {
+        // Arena floor: soft checkerboard so the grid is readable.
+        const chk = (x + y) & 1 ? 0.9 : 1.0;
+        _c.setRGB(0.42 * chk, 0.78 * chk, 0.36 * chk).multiplyScalar(0.85 + e * 0.25);
+        ground.setMatrixAt(g, _m); ground.setColorAt(g, _c); g++;
+        continue;
+      }
+      if (m > 0.7 && edge > 3) {
+        water.setMatrixAt(w, _m); water.setColorAt(w, _c.setRGB(0.75 + e * 0.2, 0.85, 1)); w++;
+        continue;
+      }
+      _c.setRGB(0.3, 0.5, 0.22).multiplyScalar(0.7 + e * 0.4);
+      ground.setMatrixAt(g, _m); ground.setColorAt(g, _c); g++;
+      if (edge < 2) continue;
+      const h = hash2(x * 3 + 11, y * 3 + 7);
+      if (h < 0.16 && t < 2000) {
+        const jx = hash2(x * 13, y * 13) - 0.5, jz = hash2(x * 31, y * 31) - 0.5, sc = 0.8 + hash2(x * 5, y * 5) * 0.8;
+        _p.set(x + jx, 0.45, y + jz); _m.compose(_p, _q.identity(), ONE); trunks.setMatrixAt(t, _m);
+        _p.set(x + jx, 1.35, y + jz); _s.setScalar(sc); _m.compose(_p, _q.identity(), _s); canopies.setMatrixAt(t, _m);
+        canopies.setColorAt(t, _c.setRGB(0.18 + hash2(x * 7, y * 7) * 0.15, 0.4 + hash2(x * 11, y * 11) * 0.3, 0.12));
+        t++;
+      } else if (h > 0.95 && r < 1000) {
+        _p.set(x, 0.18, y); _q.setFromEuler(new THREE.Euler(0, h * 40, 0)); _s.setScalar(0.6 + hash2(x * 3, y * 3) * 0.8);
+        _m.compose(_p, _q, _s); rocks.setMatrixAt(r++, _m);
+      }
+    }
+  }
+  ground.count = g; water.count = w; trunks.count = canopies.count = t; rocks.count = r;
+  for (const mesh of [ground, water, trunks, canopies, rocks]) {
+    mesh.receiveShadow = true;
+    mesh.castShadow = mesh === trunks || mesh === canopies || mesh === rocks;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  }
+  // Glowing walls
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x2b3442, emissive: 0x2aa8ff, emissiveIntensity: 0.35, roughness: 0.4 });
+  const len = 2 * A + 2;
+  for (const [x, z, sx, sz] of [[0, -A - 1, len + 1, 1], [0, A + 1, len + 1, 1], [-A - 1, 0, 1, len + 1], [A + 1, 0, 1, len + 1]]) {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(sx * 1, 0.55, sz * 1), wallMat);
+    wall.position.set(x, 0.27, z);
+    wall.castShadow = wall.receiveShadow = true;
+    scene.add(wall);
+  }
+}
+buildWorld();
+
+// ---------------------------------------------------------------------------
+// Snake visuals (shared by host and clients)
+// ---------------------------------------------------------------------------
+const scaleMap = makeScaleTexture('#c8c8c8', '#ffffff');
+const scaleBump = makeScaleTexture('#000000', '#999999', true);
+const segGeo = new THREE.BoxGeometry(0.84, 0.84, 0.84);
+const headGeo = new THREE.BoxGeometry(0.98, 0.9, 0.98);
+const eyeWhiteGeo = new THREE.SphereGeometry(0.13, 16, 16);
+const pupilGeo = new THREE.SphereGeometry(0.06, 12, 12);
+const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+const pupilMat = new THREE.MeshBasicMaterial({ color: '#111111' });
+
+function makeNameSprite(name, color) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.font = 'bold 34px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+  ctx.strokeText(name, 128, 32);
+  ctx.fillStyle = hex(color);
+  ctx.fillText(name, 128, 32);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
+  sp.scale.set(2.6, 0.65, 1);
+  sp.renderOrder = 20;
+  return sp;
+}
+
+function makeVisual(name, color) {
+  const mat = new THREE.MeshStandardMaterial({ color, map: scaleMap, bumpMap: scaleBump, bumpScale: 0.04, roughness: 0.45, metalness: 0.1, emissive: color, emissiveIntensity: 0.06 });
+  const headMat = mat.clone();
+  headMat.emissiveIntensity = 0.25;
+  const body = new THREE.InstancedMesh(segGeo, mat, SEG_CAP);
+  body.castShadow = true;
+  body.frustumCulled = false;
+  body.count = 0;
+  const head = new THREE.Mesh(headGeo, headMat);
+  head.castShadow = true;
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(eyeWhiteGeo, eyeWhiteMat);
+    eye.position.set(side * 0.22, 0.18, 0.47);
+    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+    pupil.position.set(side * 0.22, 0.18, 0.58);
+    head.add(eye, pupil);
+  }
+  const tag = makeNameSprite(name, color);
+  scene.add(body, head, tag);
+  return { mat, headMat, body, head, tag, rot: 0 };
+}
+function disposeVisual(v) {
+  scene.remove(v.body, v.head, v.tag);
+  v.body.dispose();
+  v.tag.material.map.dispose();
+}
+
+// points: [{x,z}] head first. Renders a tapered body, head and name tag.
+function drawSnake(s, points, now, dt) {
+  const v = s.vis;
+  const n = points.length;
+  const show = s.alive && n > 0;
+  const blink = s.shield && Math.sin(now * 30) > 0;
+  v.head.visible = v.tag.visible = show && !blink;
+  if (!show || blink) { v.body.count = 0; return; }
+  const boosting = s.boostOn;
+  for (let i = 1; i < n && i < SEG_CAP; i++) {
+    const f = i / Math.max(1, n - 1);
+    const sc = 1 - 0.38 * Math.pow(f, 1.4);
+    const bob = Math.sin(now * 6 - i * 0.6) * 0.04;
+    _p.set(points[i].x, 0.42 * sc + 0.08 + bob, points[i].z);
+    _s.setScalar(sc);
+    _m.compose(_p, _q.identity(), _s);
+    v.body.setMatrixAt(i - 1, _m);
+  }
+  v.body.count = Math.max(0, Math.min(n, SEG_CAP) - 1);
+  v.body.instanceMatrix.needsUpdate = true;
+  const h = points[0];
+  v.head.position.set(h.x, 0.5, h.z);
+  const target = Math.atan2(s.dir.x, s.dir.y);
+  let diff = target - v.rot;
+  diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+  v.rot += diff * (1 - Math.exp(-dt * 20));
+  v.head.rotation.y = v.rot;
+  v.tag.position.set(h.x, 1.55, h.z);
+  const glow = boosting ? 0.6 + Math.sin(now * 25) * 0.2 : 0.06;
+  v.mat.emissiveIntensity += (glow - v.mat.emissiveIntensity) * (1 - Math.exp(-dt * 12));
+  if (boosting && Math.random() < 0.5 && n > 1) {
+    const t = points[n - 1];
+    spawnBurst(new THREE.Vector3(t.x, 0.4, t.z), s.color, 1, 1.5, 0.4);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Food (one instanced mesh for everything)
+// ---------------------------------------------------------------------------
+const FOOD_CAP = 900;
+const food = new Map(); // key -> { x, y, c (palette idx or -1), born }
+const foodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.26, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), FOOD_CAP);
+foodMesh.frustumCulled = false;
+scene.add(foodMesh);
+function foodColor(c) { return c < 0 ? FRUIT_COLOR : PALETTE[c % PALETTE.length]; }
+function drawFood(now) {
+  let i = 0;
+  for (const f of food.values()) {
+    if (i >= FOOD_CAP) break;
+    const fruit = f.c < 0;
+    const age = Math.min(1, (now - (f.born || 0)) * 4);
+    const sc = (fruit ? 1.35 : 0.95) * (0.3 + 0.7 * age);
+    _p.set(f.x, 0.35 + Math.sin(now * 3 + f.x * 1.7 + f.y) * 0.08, f.y);
+    _q.setFromEuler(new THREE.Euler(now + f.x, now * 1.3 + f.y, 0));
+    _s.setScalar(sc);
+    _m.compose(_p, _q, _s);
+    foodMesh.setMatrixAt(i, _m);
+    foodMesh.setColorAt(i, _c.set(foodColor(f.c)).multiplyScalar(fruit ? 1.6 : 1.3));
+    i++;
+  }
+  foodMesh.count = i;
+  foodMesh.instanceMatrix.needsUpdate = true;
+  if (foodMesh.instanceColor) foodMesh.instanceColor.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Game state (host-authoritative; local play is a host without a network)
+// ---------------------------------------------------------------------------
+const net = new Net();
+let mode = 'menu';            // 'menu' | 'local' | 'host' | 'client'
+let phase = 'menu';           // 'menu' | 'lobby' | 'countdown' | 'playing' | 'over'
+let myId = 'host';
+let roomCode = '';
 let gameTime = 0;
-let timeScale = 1;
+let timeLeft = ROUND_TIME;
+let countdownEnd = 0;
+let paused = false;
 let shake = 0;
-let fovPunch = 0;
-let shieldFlash = 0;
-let hideUntil = 0;
-let hideCdUntil = 0;
-
-const effects = { speed: 0, shield: 0, frenzy: 0 };
+let lastCount = -1;
+let results = null;
+let feed = [];                // { seq, text, color }
+let feedSeq = 0;
+let lastFeedSeen = 0;
+let lastNetSend = 0;
+let boostHeld = false;
+let bestLen = Number(localStorage.getItem('snakePartyBest') || 0);
+const snakes = new Map();     // id -> snake
 const clock = new THREE.Clock();
+let myName = (localStorage.getItem('snakePartyName') || '').slice(0, 14);
+nameInput.value = myName;
 
-updateBestLabel();
-
-function isActive(name) { return effects[name] > gameTime; }
-function isHidden() { return hideUntil > gameTime; }
-function currentStepMs() {
-  const base = phase === 'playing' ? PHASES[bossPhase].step : STEP_MS;
-  return base * (bossSlowUntil > gameTime ? 1.55 : 1);
+function makeSnake(id, name, ci, bot) {
+  const color = PALETTE[ci % PALETTE.length];
+  const s = {
+    id, name, ci, color, bot,
+    cells: [], prev: [], disp: [], dir: { x: 1, y: 0 }, queue: [],
+    alive: false, respawnAt: 0, shieldUntil: 0, shield: false,
+    boost: false, boostOn: false, burnAcc: 0, stepAcc: 0, grow: 0,
+    kills: 0, peak: 0, target: null,
+    vis: makeVisual(name, color)
+  };
+  snakes.set(id, s);
+  return s;
 }
-function scoreMult() { return isActive('frenzy') ? 2 : 1; }
-function addShake(amount) { shake = Math.max(shake, amount); }
+function removeSnake(id) {
+  const s = snakes.get(id);
+  if (!s) return;
+  disposeVisual(s.vis);
+  snakes.delete(id);
+}
+function clearSnakes() { for (const id of [...snakes.keys()]) removeSnake(id); }
+function freeColor() {
+  const used = new Set([...snakes.values()].map(s => s.ci));
+  for (let i = 0; i < PALETTE.length; i++) if (!used.has(i)) return i;
+  return Math.floor(Math.random() * PALETTE.length);
+}
+function me() { return snakes.get(myId); }
 
-function rebuildMeshes() {
-  segments.forEach(s => scene.remove(s));
-  segments = [];
-  snake.forEach((cell, i) => {
-    const m = i === 0 ? createHeadMesh() : createBodyMesh();
-    m.position.copy(new THREE.Vector3(cell.x, SEGMENT_SIZE / 2 + 0.1, cell.y));
-    scene.add(m);
-    segments.push(m);
+// --- Occupancy ---
+let occ = new Map();
+let occDirty = true;
+function buildOcc() {
+  occ = new Map();
+  for (const s of snakes.values()) {
+    if (!s.alive || s.shield) continue;
+    for (let i = 0; i < s.cells.length; i++) occ.set(key(s.cells[i].x, s.cells[i].y), { s, i });
+  }
+  occDirty = false;
+}
+function blocked(x, y, self) {
+  if (!inArena(x, y)) return true;
+  const o = occ.get(key(x, y));
+  if (!o) return false;
+  // a tail that is about to move away is safe to follow
+  if (o.i === o.s.cells.length - 1 && o.s.grow === 0) return false;
+  return true;
+}
+
+function spawnSnake(s) {
+  if (occDirty) buildOcc();
+  let best = null;
+  for (let tries = 0; tries < 200; tries++) {
+    const d = DIRS[Math.floor(Math.random() * 4)];
+    const x = Math.floor((Math.random() * 2 - 1) * (A - 5));
+    const y = Math.floor((Math.random() * 2 - 1) * (A - 5));
+    let ok = true;
+    for (let k = -START_LEN; k <= 5 && ok; k++) if (occ.has(key(x + d.x * k, y + d.y * k))) ok = false;
+    if (!ok) continue;
+    let near = Infinity;
+    for (const o of snakes.values()) if (o !== s && o.alive && o.cells.length) near = Math.min(near, Math.abs(o.cells[0].x - x) + Math.abs(o.cells[0].y - y));
+    if (!best || near > best.near) best = { x, y, d, near };
+    if (near > 8) break;
+  }
+  const { x, y, d } = best;
+  s.cells = [];
+  for (let k = 0; k < START_LEN; k++) s.cells.push({ x: x - d.x * k, y: y - d.y * k });
+  s.prev = s.cells.map(c => ({ ...c }));
+  s.disp = s.cells.map(c => ({ x: c.x, z: c.y }));
+  s.dir = { ...d };
+  s.vis.rot = Math.atan2(d.x, d.y);
+  s.queue = [];
+  s.alive = true;
+  s.grow = 0;
+  s.stepAcc = 0;
+  s.burnAcc = 0;
+  s.shieldUntil = gameTime + SHIELD;
+  s.shield = true;
+  s.peak = Math.max(s.peak, s.cells.length);
+  occDirty = true;
+}
+
+function pushTurn(s, d) {
+  if (!s || !s.alive) return;
+  const last = s.queue.length ? s.queue[s.queue.length - 1] : s.dir;
+  if ((d.x === last.x && d.y === last.y) || (d.x === -last.x && d.y === -last.y)) return;
+  if (s.queue.length < 3) s.queue.push(d);
+}
+
+function addFood(x, y, c) {
+  if (!inArena(x, y)) return;
+  const k = key(x, y);
+  if (food.has(k)) return;
+  food.set(k, { x, y, c, born: clock.elapsedTime });
+}
+function refillFood() {
+  let fruit = 0;
+  for (const f of food.values()) if (f.c < 0) fruit++;
+  const want = 18 + snakes.size * 3;
+  if (occDirty) buildOcc();
+  for (let guard = 0; fruit < want && guard < 60; guard++) {
+    const x = Math.floor((Math.random() * 2 - 1) * (A + 0.99));
+    const y = Math.floor((Math.random() * 2 - 1) * (A + 0.99));
+    if (!inArena(x, y) || occ.has(key(x, y)) || food.has(key(x, y))) continue;
+    addFood(x, y, -1);
+    fruit++;
+  }
+}
+
+function pushFeed(text, color) {
+  if (mode === 'menu') return; // attract mode stays quiet
+  feed.push({ seq: ++feedSeq, text, color });
+  if (feed.length > 6) feed.shift();
+}
+
+function killSnake(s, killer, cause) {
+  if (!s.alive) return;
+  s.alive = false;
+  s.respawnAt = gameTime + RESPAWN;
+  // Drop most of the body as food in the snake's colour.
+  for (let i = 0; i < s.cells.length; i++) if (i % 2 === 0 || i < 4) addFood(s.cells[i].x, s.cells[i].y, s.ci);
+  const h = s.cells[0];
+  if (h) spawnBurst(new THREE.Vector3(h.x, 0.6, h.y), s.color, 70, 7, 1);
+  if (killer && killer !== s) {
+    killer.kills++;
+    pushFeed(`${killer.name} cut off ${s.name} (${s.cells.length})`, killer.color);
+  } else {
+    pushFeed(`${s.name} ${cause === 'wall' ? 'hit the wall' : cause === 'head' ? 'bumped heads' : 'bit itself'}`, s.color);
+  }
+  s.cells = [];
+  s.prev = [];
+  s.queue = [];
+  occDirty = true;
+  if (mode !== 'client') {
+    if (s.id === myId) onMyDeath(killer && killer !== s ? killer.name : null, cause);
+    if (killer && killer.id === myId && killer !== s) onMyKill(s.name);
+  }
+}
+
+function onMyDeath(killerName, cause) {
+  soundDie();
+  shake = 0.6;
+  showBanner(killerName ? `Cut off by ${killerName}!` : cause === 'wall' ? 'You hit the wall!' : 'Ouch!', 'bad');
+}
+function onMyKill(name) {
+  soundKill();
+  showBanner(`You cut off ${name}!`, 'good');
+}
+
+function stepSnake(s) {
+  if (s.bot) botThink(s);
+  if (s.queue.length) {
+    const d = s.queue.shift();
+    if (!(d.x === -s.dir.x && d.y === -s.dir.y)) s.dir = d;
+  }
+  const h = s.cells[0];
+  const nh = { x: h.x + s.dir.x, y: h.y + s.dir.y };
+  s.prev = s.cells.map(c => ({ ...c }));
+  if (!inArena(nh.x, nh.y)) { killSnake(s, null, 'wall'); return; }
+  if (!s.shield) {
+    const o = occ.get(key(nh.x, nh.y));
+    const movingTail = o && o.i === o.s.cells.length - 1 && o.s.grow === 0;
+    if (o && !movingTail) {
+      if (o.i === 0 && o.s !== s) { killSnake(o.s, s, 'head'); killSnake(s, o.s, 'head'); return; }
+      killSnake(s, o.s === s ? null : o.s, 'self');
+      return;
+    }
+  }
+  s.cells.unshift(nh);
+  if (s.grow > 0) s.grow--; else s.cells.pop();
+  const k = key(nh.x, nh.y);
+  const f = food.get(k);
+  if (f) {
+    food.delete(k);
+    s.grow += 1;
+    spawnBurst(new THREE.Vector3(nh.x, 0.5, nh.y), foodColor(f.c), 8, 2.5, 0.35);
+    if (s.id === myId && mode !== 'client') soundEat();
+  }
+  s.peak = Math.max(s.peak, s.cells.length + s.grow);
+  occDirty = true;
+}
+
+// Boosting burns your own length into a trail of food.
+function burn(s) {
+  if (s.grow > 0) { s.grow--; return; }
+  if (s.cells.length <= MIN_BOOST_LEN) return;
+  const t = s.cells.pop();
+  s.prev.pop();
+  addFood(t.x, t.y, s.ci);
+  occDirty = true;
+}
+
+// --- Bots: chase food, keep breathing room, sometimes try to cut you off ---
+function floodSpace(x, y, limit) {
+  const seen = new Set([key(x, y)]);
+  const q = [[x, y]];
+  while (q.length && seen.size < limit) {
+    const [cx, cy] = q.shift();
+    for (const d of DIRS) {
+      const nx = cx + d.x, ny = cy + d.y, k = key(nx, ny);
+      if (seen.has(k) || blocked(nx, ny)) continue;
+      seen.add(k);
+      q.push([nx, ny]);
+    }
+  }
+  return seen.size;
+}
+function botThink(s) {
+  if (occDirty) buildOcc();
+  const h = s.cells[0];
+  if (!s.target || !food.has(key(s.target.x, s.target.y)) || Math.random() < 0.03) {
+    const opts = [];
+    for (const f of food.values()) opts.push({ f, d: Math.abs(f.x - h.x) + Math.abs(f.y - h.y) - (f.c >= 0 ? 2 : 0) });
+    opts.sort((a, b) => a.d - b.d);
+    const pickF = opts[Math.floor(Math.random() * Math.min(3, opts.length))];
+    s.target = pickF ? { x: pickF.f.x, y: pickF.f.y } : { x: 0, y: 0 };
+  }
+  // pick a victim to cut off: a nearby, shorter-or-equal snake
+  let ambush = null;
+  for (const o of snakes.values()) {
+    if (o === s || !o.alive || !o.cells.length || o.shield) continue;
+    const oh = o.cells[0];
+    const d = Math.abs(oh.x - h.x) + Math.abs(oh.y - h.y);
+    if (d < 7 && o.cells.length <= s.cells.length + 3) ambush = { x: oh.x + o.dir.x * 3, y: oh.y + o.dir.y * 3 };
+  }
+  const goal = ambush && Math.random() < 0.7 ? ambush : s.target;
+  const need = s.cells.length + 4;
+  let best = null, bestScore = -Infinity;
+  for (const d of DIRS) {
+    if (d.x === -s.dir.x && d.y === -s.dir.y) continue;
+    const nx = h.x + d.x, ny = h.y + d.y;
+    let score;
+    if (blocked(nx, ny)) score = -1000;
+    else {
+      const space = floodSpace(nx, ny, need * 2);
+      score = -(Math.abs(goal.x - nx) + Math.abs(goal.y - ny));
+      if (space < need) score -= 400 - space;
+      score += Math.random() * 0.8;
+      if (d.x === s.dir.x && d.y === s.dir.y) score += 0.3; // slight preference to go straight
+    }
+    if (score > bestScore) { bestScore = score; best = d; }
+  }
+  if (Math.random() < 0.015) best = DIRS[Math.floor(Math.random() * 4)]; // the occasional blunder
+  if (best && !(best.x === -s.dir.x && best.y === -s.dir.y)) s.queue = [best];
+  s.boost = !!ambush && s.cells.length > 10 && Math.random() < 0.6;
+}
+
+// ---------------------------------------------------------------------------
+// Rounds
+// ---------------------------------------------------------------------------
+function ensureBots() {
+  const humans = [...snakes.values()].filter(s => !s.bot).length;
+  const want = Math.max(1, 5 - humans);
+  let bots = [...snakes.values()].filter(s => s.bot);
+  while (bots.length > want) removeSnake(bots.pop().id);
+  const used = new Set(bots.map(b => b.name));
+  while (bots.length < want) {
+    const name = BOT_NAMES.find(n => !used.has(n)) || 'Bot';
+    used.add(name);
+    bots.push(makeSnake('bot-' + name, name, freeColor(), true));
+  }
+}
+
+function startRound() {
+  ensureBots();
+  food.clear();
+  for (const s of snakes.values()) {
+    s.kills = 0;
+    s.peak = 0;
+    s.alive = false;
+    s.cells = [];
+    occDirty = true;
+  }
+  for (const s of snakes.values()) spawnSnake(s);
+  refillFood();
+  feed = [];
+  results = null;
+  timeLeft = ROUND_TIME;
+  phase = 'countdown';
+  countdownEnd = gameTime + COUNTDOWN;
+  lastCount = -1;
+  hideOverlay();
+  hostPanel.style.display = 'none';
+  if (mode === 'host') sendState();
+}
+
+function standings() {
+  return [...snakes.values()]
+    .map(s => ({ id: s.id, name: s.name, color: s.color, len: s.alive ? s.cells.length : 0, kills: s.kills, peak: s.peak, alive: s.alive }))
+    .sort((a, b) => b.len - a.len || b.kills - a.kills || b.peak - a.peak);
+}
+
+function endRound() {
+  phase = 'over';
+  results = standings();
+  showResults(results);
+  if (mode === 'host') sendState();
+}
+
+function showResults(rows) {
+  const mineIdx = rows.findIndex(r => r.id === myId);
+  const mine = rows[mineIdx];
+  const win = mineIdx === 0;
+  if (mine && mine.peak > bestLen) {
+    bestLen = mine.peak;
+    try { localStorage.setItem('snakePartyBest', String(bestLen)); } catch { /* ignore */ }
+  }
+  if (win) soundWin();
+  overlayTitle.textContent = win ? 'You win! 🏆' : rows[0] ? `${rows[0].name} wins!` : 'Round over';
+  overlayText.textContent = mine ? `You finished #${mineIdx + 1} · ${mine.kills} cut-offs · longest ${mine.peak}` : 'Round over';
+  resultsEl.replaceChildren();
+  const table = document.createElement('table');
+  const headRow = document.createElement('tr');
+  for (const t of ['#', 'Snake', 'Length', 'Cut-offs', 'Longest']) {
+    const th = document.createElement('th'); th.textContent = t; headRow.append(th);
+  }
+  table.append(headRow);
+  rows.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    if (r.id === myId) tr.className = 'me';
+    const cells = [String(i + 1), r.name, r.alive ? String(r.len) : '✕', String(r.kills), String(r.peak)];
+    cells.forEach((v, j) => {
+      const td = document.createElement('td');
+      if (j === 1) {
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.style.background = hex(r.color);
+        td.append(dot, document.createTextNode(v));
+      } else td.textContent = v;
+      tr.append(td);
+    });
+    table.append(tr);
   });
-}
-
-function reset() {
-  snake = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: -2, y: 0 }, { x: -3, y: 0 }];
-  prev = snake.map(s => ({ ...s }));
-  dir = { x: 1, y: 0 };
-  nextDir = { x: 1, y: 0 };
-  score = 0;
-  pendingGrowth = 0;
-  acc = 0;
-  gameTime = 0;
-  timeScale = 1;
-  shake = 0;
-  fovPunch = 0;
-  hideUntil = 0;
-  hideCdUntil = 0;
-  effects.speed = effects.shield = effects.frenzy = 0;
-  scoreEl.textContent = 'Score: 0';
-  statusEl.textContent = '';
-
-  hunters.forEach(h => scene.remove(h.group));
-  hunters = [];
-  if (boss) { scene.remove(boss.group); boss = null; }
-  nextBossAt = 40;
-  _lastHeadX = snake[0].x;
-  _lastHeadZ = snake[0].y;
-  headAgent.velocity.set(0, 0, 0);
-
-  for (const key of [...fruits.keys()]) removeFruit(key);
-  removePowerup();
-  nextPowerupAt = 12;
-
-  trailHistory.length = 0;
-  lastTerrainKey = '';
-  lastHeadKey = '';
-
-  rebuildMeshes();
-  syncTerrain(snake[0].x, snake[0].y);
-  syncFruit(snake[0].x, snake[0].y);
-  syncHunters(snake[0].x, snake[0].y);
-}
-
-let lastTerrainKey = '';
-let lastHeadKey = '';
-
-function bossChooseDir() {
-  const head = snake[0];
-  const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]
-    .filter(d => !(d.x === -dir.x && d.y === -dir.y));
-  // nearest alive hunter
-  let target = null, best = Infinity;
-  for (const h of hunters) {
-    if (h.dead) continue;
-    const d = Math.hypot(h.vehicle.position.x - head.x, h.vehicle.position.z - head.y);
-    if (d < best) { best = d; target = h; }
-  }
-  const safe = dirs.filter(d => !snake.some((s, i) => i < snake.length - 1 && s.x === head.x + d.x && s.y === head.y + d.y));
-  const pool = safe.length ? safe : dirs;
-  if (!target) {
-    nextDir = pool[Math.floor(Math.random() * pool.length)] || dir;
-    return;
-  }
-  let bestDir = null, bestScore = Infinity;
-  for (const d of pool) {
-    const nx = head.x + d.x, ny = head.y + d.y;
-    const dist = Math.hypot(nx - target.vehicle.position.x, ny - target.vehicle.position.z);
-    if (dist < bestScore) { bestScore = dist; bestDir = d; }
-  }
-  if (bestDir) nextDir = bestDir;
-}
-
-function step() {
-  bossChooseDir();
-  prev = snake.map(s => ({ ...s }));
-  dir = nextDir;
-
-  const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
-  const hitSelf = snake.some(s => s.x === head.x && s.y === head.y);
-  if (hitSelf) return; // AI avoids self usually; skip a beat if cornered
-
-  snake.unshift(head);
-  segments.unshift(createHeadMesh());
-  const oldHead = segments[1];
-  oldHead.material = bodyMat;
-  oldHead.rotation.y = 0;
-  stripEyes(oldHead);
-  scene.add(segments[0]);
-
-  const headWorld = new THREE.Vector3(head.x, 0.5, head.y);
-
-  const fk = head.x + ',' + head.y;
-  if (fruits.has(fk)) {
-    const f = fruits.get(fk);
-    if (f.kind !== 'poison') {
-      pendingGrowth++;
-      bossHp = Math.min(bossMaxHp, bossHp + 20);
-      bossMaxHp += 6;
-      spawnBurst(headWorld, 0xff5c3a, 18, 4, 0.5);
-      soundEat();
-    } else if (phase === 'playing' && !outcome) {
-      // Poison fruit sickens the serpent: lure it over them!
-      const dmg = bossMaxHp * 0.04;
-      bossHp -= dmg;
-      bossFlash = 1;
-      bossSlowUntil = Math.max(bossSlowUntil, gameTime + 1.5);
-      spawnBurst(headWorld, 0xb04dff, 50, 6, 0.8);
-      soundPoison();
-      addShake(0.2);
-      if (bossHp <= 0) { bossHp = 0; endGame(true); }
-    }
-    removeFruit(fk);
-  }
-
-  if (pendingGrowth > 0) {
-    pendingGrowth--;
-  } else {
-    snake.pop();
-    const tail = segments.pop();
-    scene.remove(tail);
-  }
-}
-
-// Melee combat between hunters and the serpent.
-// Head = bite (hurts a lot, barely damaged); body = trade blows; tail = weak spot.
-function damageHunter(h, amount) {
-  if (isDashing(h)) return; // dash grants i-frames
-  h.hp -= amount * (1 - (h.armor || 0));
-  h.lastHitAt = gameTime;
-  if (h === hostHunter && gameTime - lastHurtSound > 0.35) { lastHurtSound = gameTime; soundHurt(); addShake(0.08); }
-  if (h.hp <= 0) downHunter(h);
-}
-
-function resolveCombat(gdt) {
-  if (phase !== 'playing' || outcome) return;
-  const n = segments.length;
-  const ts = tailStart(n);
-  for (const h of hunters.slice()) {
-    if (h.dead) continue;
-    const px = h.vehicle.position.x, pz = h.vehicle.position.z;
-    const { i, d } = nearestSegment(px, pz);
-    if (d < BOSS_CONTACT) {
-      const zone = i < HEAD_ZONE ? 'head' : i >= ts ? 'tail' : 'body';
-      const mult = zone === 'head' ? HEAD_MULT : zone === 'tail' ? TAIL_MULT : 1;
-      const dmg = (h.dps || 20) * mult * (h.human ? 1 : AI_DMG_MULT) * gdt;
-      bossHp -= dmg;
-      addDmg(h, dmg);
-      bossFlash = Math.max(bossFlash, zone === 'tail' ? 0.6 : 0.35);
-      if (h.classId === 'trapper') bossSlowUntil = Math.max(bossSlowUntil, gameTime + TRAP_SLOW);
-      if (Math.random() < 0.35) {
-        spawnBurst(new THREE.Vector3(px, 0.9, pz), zone === 'tail' ? 0xffd23a : zone === 'head' ? 0x9aa2b1 : 0xff5533, 1, 3, 0.25);
-      }
-      damageHunter(h, (zone === 'head' ? BITE_DPS : zone === 'tail' ? TAIL_DPS : BODY_DPS) * gdt);
-      if (h.dead) continue;
-    } else if (gameTime - h.lastHitAt > REGEN_DELAY) {
-      h.hp = Math.min(h.maxHp, h.hp + HUNTER_REGEN * gdt);
-    }
-    // Mender heals nearby allies
-    if (h.classId === 'mender') {
-      for (const o of hunters) {
-        if (o === h || o.dead || o.hp >= o.maxHp) continue;
-        if (Math.hypot(o.vehicle.position.x - px, o.vehicle.position.z - pz) < MENDER_RANGE) {
-          o.hp = Math.min(o.maxHp, o.hp + MENDER_HEAL * gdt);
-          if (Math.random() < 0.08) spawnBurst(new THREE.Vector3(o.vehicle.position.x, 1.1, o.vehicle.position.z), 0x4dff9d, 2, 1.5, 0.5);
-        }
-      }
-    }
-  }
-  if (bossHp <= 0) { bossHp = 0; endGame(true); }
-}
-
-// Boss phases: faster + venom attacks as health drops.
-function updateBossPhase() {
-  if (phase !== 'playing' || outcome) return;
-  const pct = bossHp / bossMaxHp;
-  let p = 0;
-  for (let i = 0; i < PHASES.length; i++) if (pct <= PHASES[i].at) p = i;
-  if (p > bossPhase) {
-    bossPhase = p;
-    nextVenomAt = gameTime + 1.5;
-    showBanner('The Serpent is ' + PHASES[p].name + '!');
-    soundRoar();
-    addShake(0.5);
-    fovPunch = 6;
-    spawnBurst(new THREE.Vector3(segments[0].position.x, 1, segments[0].position.z), 0xff3b3b, 90, 8, 1);
-  }
-  const ph = PHASES[bossPhase];
-  if (ph.venomEvery && gameTime >= nextVenomAt) {
-    nextVenomAt = gameTime + ph.venomEvery;
-    const alive = hunters.filter(h => !h.dead);
-    for (let k = 0; k < ph.venomCount && alive.length; k++) {
-      const t = alive.splice(Math.floor(Math.random() * alive.length), 1)[0];
-      // lead the target a little so standing still isn't the only answer
-      const v = t.vehicle.velocity;
-      spawnVenom(t.vehicle.position.x + v.x * 0.35, t.vehicle.position.z + v.z * 0.35);
-    }
-  }
-}
-
-const venomRingGeo = new THREE.RingGeometry(0.9, 1, 40);
-const venomDiscGeo = new THREE.CircleGeometry(1, 40);
-function makeVenomMesh() {
-  const g = new THREE.Group();
-  const ring = new THREE.Mesh(venomRingGeo, new THREE.MeshBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.9, depthWrite: false }));
-  const disc = new THREE.Mesh(venomDiscGeo, new THREE.MeshBasicMaterial({ color: 0x7dff3b, transparent: true, opacity: 0.35, depthWrite: false }));
-  ring.rotation.x = disc.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.04; disc.position.y = 0.03;
-  g.add(ring, disc);
-  g.userData.disc = disc;
-  g.userData.ring = ring;
-  scene.add(g);
-  return g;
-}
-function setVenomVisual(mesh, x, z, prog) {
-  mesh.position.set(x, 0, z);
-  mesh.scale.setScalar(VENOM_RADIUS);
-  mesh.userData.disc.scale.setScalar(Math.max(0.01, prog));
-  mesh.userData.ring.material.opacity = 0.5 + 0.5 * Math.abs(Math.sin(prog * 14));
-}
-function spawnVenom(x, z) {
-  venoms.push({ x, z, t: 0, mesh: makeVenomMesh() });
-}
-function clearVenoms() {
-  for (const v of venoms) scene.remove(v.mesh);
-  venoms.length = 0;
-}
-function updateVenoms(gdt) {
-  for (let i = venoms.length - 1; i >= 0; i--) {
-    const v = venoms[i];
-    v.t += gdt;
-    const prog = v.t / VENOM_WARN;
-    setVenomVisual(v.mesh, v.x, v.z, Math.min(1, prog));
-    if (prog >= 1) {
-      for (const h of hunters.slice()) {
-        if (h.dead) continue;
-        if (Math.hypot(h.vehicle.position.x - v.x, h.vehicle.position.z - v.z) < VENOM_RADIUS) damageHunter(h, VENOM_DMG);
-      }
-      spawnBurst(new THREE.Vector3(v.x, 0.3, v.z), 0x7dff3b, 50, 6, 0.7);
-      soundVenom();
-      addShake(0.12);
-      scene.remove(v.mesh);
-      venoms.splice(i, 1);
-    }
-  }
-}
-
-function downHunter(h) {
-  h.dead = true;
-  scene.remove(h.group);
-  spawnBurst(new THREE.Vector3(h.vehicle.position.x, 0.8, h.vehicle.position.z), 0xff8855, 40, 6, 0.8);
-  addShake(0.15);
-  const idx = hunters.indexOf(h);
-  if (idx >= 0) hunters.splice(idx, 1);
-  if (h.human) {
-    if (h.peerId === 'host') { hostHunter = null; respawnAt = gameTime + 3; soundDeath(); }
-    else humanHunters.delete(h.peerId);
-    const pid = h.peerId;
-    setTimeout(() => {
-      if (phase !== 'playing') return;
-      if (pid === 'host') { if (!hostHunter) spawnHostPlayer(10, 16); }
-      else if (mode === 'host' && activePeers.has(pid) && !humanHunters.has(pid)) createHumanHunter(pid);
-    }, 3000);
-  } else {
-    setTimeout(() => {
-      if (phase === 'playing' && hunters.filter(x => !x.human).length < AI_ALLIES) hunters.push(createHunter(6, false, 10, 18));
-    }, 4000);
-  }
-}
-
-function endGame(win) {
-  if (outcome) return;
-  outcome = win ? 'win' : 'lose';
-  running = false;
-  phase = 'over';
-  timeScale = 0.4;
-  const title = win ? 'The Serpent is Slain!' : 'The Serpent Prevailed';
-  const xp = win ? 120 : 40;
-  const took = MATCH_TIME - timeLeft;
-  let record = '';
-  if (win && (!bestKill || took < bestKill)) {
-    bestKill = took;
-    try { localStorage.setItem('serpentBestKill', String(took)); } catch { /* ignore */ }
-    record = ' New best time!';
-    updateBestLabel();
-  }
-  if (win) soundWin(); else soundDeath();
-  overlayTitle.textContent = title;
-  overlayText.textContent = (win
-    ? `Victory in ${fmtTime(took)}! Chapter ${chapter} cleared. +${xp} XP.${record}`
-    : `The serpent endured with ${Math.round(bossHp / bossMaxHp * 100)}% health. +${xp} XP. Chapter ${chapter} awaits.`)
-    + '\n' + damageReport();
-  clearVenoms();
-  lobbyEl.style.display = 'none';
-  rolePicker.style.display = 'none';
-  startBtn.textContent = mode === 'host' ? 'Back to Lobby' : 'Play Again';
-  setMenuExtras(false);
-  startBtn.style.display = '';
+  resultsEl.append(table);
+  resultsEl.style.display = 'block';
+  howto.style.display = 'none';
+  menuBtns.style.display = 'none';
+  joinBtns.style.display = 'none';
+  nameInput.style.display = 'none';
+  startBtn.style.display = mode === 'client' ? 'none' : 'inline-block';
+  startBtn.textContent = mode === 'host' ? 'Next Round' : 'Play Again';
+  roomLine.textContent = mode === 'client' ? 'Waiting for the host to start the next round…' : '';
   overlay.classList.remove('hidden');
-  awardXp(xp, win);
-  if (win) chapter = Math.min(5, chapter + 1);
-  if (mode === 'host') { sendResults(xp, win); sendHostState(); }
+  updateBest();
 }
 
-function gameOver() {
-  if (!running) return;
-  running = false;
-  phase = 'over';
-  timeScale = 0.22;
-  addShake(0.6);
-  fovPunch = -5;
-  soundDeath();
-  spawnBurst(new THREE.Vector3(segments[0].position.x, 0.6, segments[0].position.z), 0x4dff88, 80, 7, 1);
-  if (score > best) {
-    best = score;
-    localStorage.setItem('snake3dBest', best);
-    bestEl.textContent = 'Best: ' + best;
-  }
-  overlayTitle.textContent = 'Game Over';
-  overlayText.textContent = `Score: ${score} · Best: ${best}`;
-  lobbyEl.style.display = 'none';
-  rolePicker.style.display = 'none';
-  startBtn.textContent = mode === 'host' ? 'Back to Lobby' : 'Play Again';
-  setMenuExtras(false);
-  startBtn.style.display = '';
-  overlay.classList.remove('hidden');
-  if (mode === 'host') sendHostState();
-}
+function hideOverlay() { overlay.classList.add('hidden'); }
 
-function start() {
-  if (mode === 'client') return;
-  ensureAudio();
-  if (mode === 'host') { enterLobby(true); return; }
-  enterLobby(false);
-  beginMatch(false);
-}
-
-function tryHide() {
-  if (gameTime < hideCdUntil || isHidden()) return;
-  hideUntil = gameTime + HIDE_DURATION;
-  hideCdUntil = gameTime + HIDE_DURATION + HIDE_COOLDOWN;
-  soundHide();
-}
-
-function tick() {
-  requestAnimationFrame(tick);
-  const dt = Math.min(clock.getDelta(), 0.05);
-  const now = clock.elapsedTime;
-
-  if (mode === 'client') { clientTick(dt, now); return; }
-
-  timeScale += (1 - timeScale) * (1 - Math.exp(-dt * 3.5));
-  const gdt = dt * timeScale;
-  gameTime += gdt;
-
-  if (mode !== 'client' && hostHunter && !hostHunter.dead) {
-    remoteInputs.set('host', localInputVec());
-  }
-
-  if (mode === 'host' && phase === 'lobby' && !paused) {
-    // Waiting room: let players move their hunters and test controls, no match logic.
-    updateHunters(gdt);
-    if (now - lastNetSend > 0.05) { lastNetSend = now; sendHostState(); }
-  } else if (running && !paused) {
-    acc += gdt * 1000;
-    while (acc >= currentStepMs()) {
-      acc -= currentStepMs();
-      step();
-      if (!running) break;
-    }
-
-    updateHunters(gdt);
-    resolveCombat(gdt);
-    updateBossPhase();
-    updateVenoms(gdt);
-
-    // match timer
-    if (phase === 'playing' && !outcome) {
-      timeLeft -= gdt;
-      if (timeLeft <= 0) { timeLeft = 0; endGame(false); }
-    }
-
-    const hk = snake[0].x + ',' + snake[0].y;
-    if (hk !== lastHeadKey) {
-      lastHeadKey = hk;
-      syncFruit(snake[0].x, snake[0].y);
-    }
-
-    if (mode === 'host' && now - lastNetSend > 0.05) {
-      lastNetSend = now;
-      sendHostState();
-    }
-  }
-
-
-  const t = running ? Math.min(acc / currentStepMs(), 1) : 1;
-  for (let i = 0; i < segments.length; i++) {
-    const fromCell = prev[i] ?? snake[i + 1] ?? snake[i];
-    const toCell = snake[i];
-    segments[i].position.lerpVectors(
-      new THREE.Vector3(fromCell.x, SEGMENT_SIZE / 2 + 0.1, fromCell.y),
-      new THREE.Vector3(toCell.x, SEGMENT_SIZE / 2 + 0.1, toCell.y),
-      t
-    );
-  }
-  segments[0].rotation.y = Math.atan2(dir.x, dir.y);
-  paintSegments();
-  bossFlash = Math.max(0, bossFlash - dt * 4);
-  bodyMat.emissiveIntensity = bossFlash * 0.9;
-  tailMat.emissiveIntensity = 0.55 + bossFlash * 1.2 + Math.sin(now * 5) * 0.12;
-
-  for (const [, f] of fruits) {
-    f.mesh.rotation.y += dt * 1.5;
-    f.mesh.position.y = 0.5 + Math.sin(now * 4 + f.x) * 0.08;
-  }
-
-  if (powerup) {
-    powerup.mesh.position.y = 0.7 + Math.sin(now * 3) * 0.12;
-    powerup.mesh.rotation.y += dt * 2;
-  }
-
-  updateParticles(gdt);
-  updateTrail();
-
-  shieldFlash = Math.max(0, shieldFlash - dt);
-  headMat.emissiveIntensity = 0.5;
-  bloom.strength = 0.9 + shieldFlash * 1.6;
-
-  // Camera follows the local hunter (PvE); fall back to the serpent.
-  const focus = (hostHunter && !hostHunter.dead) ? hostHunter.vehicle.position : segments[0].position;
-  // Terrain follows the camera focus (not the serpent) so you never walk off the world.
-  const tk = Math.round(focus.x) + ',' + Math.round(focus.z);
-  if (tk !== lastTerrainKey) {
-    lastTerrainKey = tk;
-    syncTerrain(Math.round(focus.x), Math.round(focus.z));
-  }
-  sun.position.set(focus.x + 15, 25, focus.z + 12);
-  sun.target.position.set(focus.x, 0, focus.z);
-  sun.target.updateMatrixWorld();
-
-  const camTarget = new THREE.Vector3(focus.x, 0.6, focus.z);
-  const desired = camTarget.clone().add(new THREE.Vector3(0, 14, 11));
-  camera.position.lerp(desired, 1 - Math.exp(-dt * 6));
-  if (shake > 0.001) {
-    camera.position.x += (Math.random() - 0.5) * shake;
-    camera.position.y += (Math.random() - 0.5) * shake;
-    camera.position.z += (Math.random() - 0.5) * shake;
-    shake *= Math.exp(-dt * 7);
-  }
-  fovPunch += (0 - fovPunch) * (1 - Math.exp(-dt * 5));
-  camera.fov = BASE_FOV + fovPunch;
-  camera.updateProjectionMatrix();
-  camera.lookAt(camTarget);
-
-  updateWeather(dt, now);
-  updateBossHud();
-  updateSerpentArrow(phase === 'playing');
-  statusEl.textContent = paused ? 'PAUSED' : phase === 'lobby'
-    ? 'LOBBY — Chapter ' + chapter
-    : (CLASSES[profile.classId]?.name || '');
-  const mine = dmgTotals.get('host');
-  scoreEl.textContent = 'Dmg: ' + Math.round(mine ? mine.dmg : 0);
-  updatePlayerHud(
-    hostHunter && !hostHunter.dead ? hostHunter.hp / hostHunter.maxHp : 0,
-    hostHunter ? Math.max(0, Math.min(1, 1 - (hostHunter.dashReadyAt - gameTime) / hostHunter.dashCd)) : 0,
-    !hostHunter && (phase === 'playing') ? Math.max(0, respawnAt - gameTime) : -1,
-    phase === 'playing' || phase === 'lobby'
-  );
-
-  composer.render();
-}
-
-// --- Host / client networking ---
-const CLIENT_KEYS = {
-  ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down',
-  ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right'
-};
-function sendClientInput() {
-  let x = 0, z = 0;
-  if (keysHeld.has('left')) x -= 1;
-  if (keysHeld.has('right')) x += 1;
-  if (keysHeld.has('up')) z -= 1;
-  if (keysHeld.has('down')) z += 1;
-  net.send({ t: 'input', dir: { x, z } });
-}
-
-function localInputVec() {
-  let x = 0, z = 0;
-  if (keysHeld.has('left')) x -= 1;
-  if (keysHeld.has('right')) x += 1;
-  if (keysHeld.has('up')) z -= 1;
-  if (keysHeld.has('down')) z += 1;
-  return { x, z };
+let bannerTimer = null;
+function showBanner(text, kind = '') {
+  bannerEl.textContent = text;
+  bannerEl.className = '';
+  void bannerEl.offsetWidth;
+  bannerEl.className = 'show ' + kind;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => { bannerEl.className = ''; }, 1600);
 }
 
 function fmtTime(s) {
@@ -1844,427 +979,355 @@ function fmtTime(s) {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
-function updateBossHud() {
-  if (!bossHud) return;
-  const on = mode === 'client'
-    ? (clientPhase === 'playing' || clientPhase === 'lobby')
-    : (phase === 'playing' || phase === 'lobby');
-  bossHud.style.display = on ? 'block' : 'none';
-  const pct = bossMaxHp > 0 ? Math.max(0, bossHp / bossMaxHp) : 0;
-  bossFill.style.width = (pct * 100).toFixed(1) + '%';
+// ---------------------------------------------------------------------------
+// Host simulation
+// ---------------------------------------------------------------------------
+function isBoosting(s) { return s.boost && s.cells.length + s.grow > MIN_BOOST_LEN; }
+
+function hostUpdate(dt) {
+  if (phase === 'countdown') {
+    const left = countdownEnd - gameTime;
+    const n = Math.ceil(left);
+    if (n !== lastCount && n > 0) { lastCount = n; showBanner(String(n)); soundTick(); }
+    if (left <= 0) { phase = 'playing'; showBanner('GO!', 'good'); soundGo(); }
+    return;
+  }
+  if (phase !== 'playing') return;
+  timeLeft -= dt;
+  for (const s of snakes.values()) {
+    if (!s.alive) {
+      if (gameTime >= s.respawnAt) spawnSnake(s);
+      continue;
+    }
+    if (s.shield && gameTime >= s.shieldUntil) { s.shield = false; occDirty = true; }
+    s.boostOn = isBoosting(s);
+    const stepT = s.boostOn ? BOOST_STEP : STEP;
+    s.stepAcc += dt;
+    while (s.alive && s.stepAcc >= stepT) {
+      s.stepAcc -= stepT;
+      if (occDirty) buildOcc();
+      stepSnake(s);
+    }
+    if (s.alive && s.boostOn) {
+      s.burnAcc += dt;
+      if (s.burnAcc >= BOOST_BURN) { s.burnAcc -= BOOST_BURN; burn(s); }
+    }
+  }
+  refillFood();
+  if (timeLeft <= 0) { timeLeft = 0; endRound(); }
+}
+
+// Host-side smooth positions: interpolate between the last two grid states.
+function hostDisplay(s) {
+  if (!s.alive) { s.disp = []; return; }
+  const stepT = s.boostOn ? BOOST_STEP : STEP;
+  const t = phase === 'playing' ? Math.min(1, s.stepAcc / stepT) : 1;
+  s.disp = s.cells.map((c, i) => {
+    const p = s.prev[i] || c;
+    return { x: p.x + (c.x - p.x) * t, z: p.y + (c.y - p.y) * t };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------
+function updateBest() { hudBest.textContent = bestLen ? String(bestLen) : '—'; }
+updateBest();
+
+let boardKey = '';
+function updateHud() {
+  const playing = mode !== 'menu' && (phase === 'countdown' || phase === 'playing');
+  document.body.classList.toggle('in-round', playing);
+  document.body.classList.toggle('touch', IS_TOUCH && playing);
+  const m = me();
+  const rows = standings();
+  const rank = rows.findIndex(r => r.id === myId);
+  hudLen.textContent = m && m.alive ? String(m.cells.length) : '—';
+  hudKills.textContent = m ? String(m.kills) : '0';
+  hudRank.textContent = rank >= 0 ? '#' + (rank + 1) + '/' + rows.length : '—';
   timerEl.textContent = fmtTime(timeLeft);
-  timerEl.classList.toggle('urgent', timeLeft < 30);
-  bossPct.textContent = Math.round(pct * 100) + '%';
-  if (bossPhaseEl) {
-    bossPhaseEl.textContent = 'The Coiled Serpent' + (bossPhase > 0 ? ' — ' + PHASES[bossPhase].name : '');
-    bossHud.dataset.phase = String(bossPhase);
+  timerEl.classList.toggle('urgent', phase === 'playing' && timeLeft < 15);
+  // leaderboard (rebuild only when it changes)
+  const bk = rows.map(r => r.id + r.len + r.alive).join('|');
+  if (bk !== boardKey) {
+    boardKey = bk;
+    boardEl.replaceChildren();
+    for (const r of rows.slice(0, 8)) {
+      const li = document.createElement('li');
+      if (r.id === myId) li.className = 'me';
+      if (!r.alive) li.classList.add('dead');
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.style.background = hex(r.color);
+      const nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = r.name;
+      const ln = document.createElement('b');
+      ln.textContent = r.alive ? String(r.len) : '✕';
+      li.append(dot, nm, ln);
+      boardEl.append(li);
+    }
+  }
+  // kill feed
+  for (const f of feed) {
+    if (f.seq <= lastFeedSeen) continue;
+    lastFeedSeen = f.seq;
+    const div = document.createElement('div');
+    div.textContent = f.text;
+    div.style.borderLeftColor = hex(f.color);
+    feedEl.append(div);
+    setTimeout(() => div.remove(), 4500);
+    while (feedEl.children.length > 4) feedEl.firstChild.remove();
   }
 }
 
-function updatePlayerHud(hpPct, dashPct, respawnIn, show) {
-  if (!playerHud) return;
-  playerHud.style.display = show ? 'block' : 'none';
-  if (!show) return;
-  phpFill.style.width = (Math.max(0, hpPct) * 100).toFixed(1) + '%';
-  phpFill.style.background = hpPct > 0.5 ? '#4dff88' : hpPct > 0.25 ? '#ffd23a' : '#ff4d4d';
-  phpText.textContent = 'HP ' + Math.round(hpPct * 100) + '%';
-  dashFill.style.width = (dashPct * 100).toFixed(1) + '%';
-  dashFill.classList.toggle('ready', dashPct >= 1);
-  if (respawnIn >= 0) {
-    respawnEl.style.display = 'block';
-    respawnEl.textContent = 'Downed — back in ' + Math.ceil(respawnIn) + '…';
-  } else {
-    respawnEl.style.display = 'none';
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+const camTarget = new THREE.Vector3();
+const camFocus = new THREE.Vector3();
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const now = clock.elapsedTime;
+
+  if (mode === 'client') clientUpdate(dt);
+  else if (!paused) {
+    gameTime += dt;
+    hostUpdate(dt);
+    for (const s of snakes.values()) { s.shield = s.alive && gameTime < s.shieldUntil; hostDisplay(s); }
+    if (mode === 'host' && now - lastNetSend > 0.05) { lastNetSend = now; sendState(); }
   }
+
+  for (const s of snakes.values()) drawSnake(s, s.disp, now, dt);
+  drawFood(now);
+  updateParticles(dt);
+
+  // Camera: follow my head with a little look-ahead.
+  const m = me();
+  if (m && m.alive && m.disp.length) {
+    camFocus.set(m.disp[0].x + m.dir.x * 2, 0, m.disp[0].z + m.dir.y * 2);
+  } else if (phase === 'menu' || phase === 'lobby') {
+    camFocus.set(Math.sin(now * 0.1) * 6, 0, Math.cos(now * 0.1) * 6);
+  }
+  camTarget.lerp(camFocus, 1 - Math.exp(-dt * 4));
+  const overview = phase === 'menu' || phase === 'lobby' || phase === 'over';
+  const zoom = camera.aspect < 1 ? 1.4 : 1; // portrait phones see less sideways, so pull back
+  const desired = new THREE.Vector3(camTarget.x, (overview ? 34 : 17) * zoom, camTarget.z + (overview ? 20 : 11) * zoom);
+  camera.position.lerp(desired, 1 - Math.exp(-dt * 5));
+  if (shake > 0.001) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake *= Math.exp(-dt * 7);
+  }
+  camera.lookAt(camTarget);
+  sun.position.set(camTarget.x + 15, 25, camTarget.z + 12);
+  sun.target.position.copy(camTarget);
+  sun.target.updateMatrixWorld();
+
+  updateWeather(dt, now);
+  updateHud();
+  composer.render();
 }
 
-function awardXp(xp, win) {
-  profile.xp = (profile.xp || 0) + xp;
-  if (win) profile.wins = (profile.wins || 0) + 1;
-  while (profile.xp >= profile.level * 100) { profile.xp -= profile.level * 100; profile.level++; }
-  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
-}
-
-function sendResults(xp, win) {
-  net.send({ t: 'result', xp, win });
-}
-
-function sendHostState() {
-  if (mode !== 'host') return;
-  const state = {
-    running,
+// ---------------------------------------------------------------------------
+// Networking
+// ---------------------------------------------------------------------------
+function sendState() {
+  const st = {
     phase,
-    chapter,
-    bossHp,
-    bossMaxHp,
-    timeLeft,
-    outcome,
-    bossPhase,
-    report: outcome ? damageReport() : '',
-    venoms: venoms.map(v => [Math.round(v.x * 100) / 100, Math.round(v.z * 100) / 100, Math.round(Math.min(1, v.t / VENOM_WARN) * 100) / 100]),
-    score,
-    players: [...activePeers],
-    dir: [dir.x, dir.y],
-    segs: snake.map(s => [s.x, s.y]),
-    fruits: [...fruits.values()].map(f => [f.x, f.y, f.kind === 'poison' ? 1 : 0]),
-    hunters: hunters.filter(h => !h.dead).map(h => [
-      Math.round(h.vehicle.position.x * 100) / 100,
-      Math.round(h.vehicle.position.z * 100) / 100,
-      h.size, h.isBoss ? 1 : 0,
-      h.human ? h.peerId : null,
-      Math.round((h.hp / h.maxHp) * 100),
-      h.classId || 'runner',
-      Math.round(Math.max(0, Math.min(1, 1 - (h.dashReadyAt - gameTime) / h.dashCd)) * 100),
-      Math.round(Math.max(0, (dmgTotals.get(h.peerId)?.dmg) || 0))
-    ])
+    timeLeft: Math.round(timeLeft * 10) / 10,
+    cd: phase === 'countdown' ? Math.max(0, countdownEnd - gameTime) : 0,
+    snakes: [...snakes.values()].map(s => [
+      s.id, s.name, s.ci, s.alive ? 1 : 0, s.kills, s.boostOn ? 1 : 0, s.shield ? 1 : 0,
+      s.dir.x, s.dir.y, s.peak, s.cells.flatMap(c => [c.x, c.y])
+    ]),
+    food: [...food.values()].flatMap(f => [f.x, f.y, f.c]),
+    feed,
+    results
   };
-  net.send({ t: 'state', state });
+  net.send({ t: 'state', state: st });
 }
 
-function createHumanHunter(peerId) {
-  const prof = peerProfiles.get(peerId);
-  const cid = (prof && prof.classId) || 'runner';
-  const h = createHunter(Math.max(6, snake.length + 2), false, 5, 9, cid);
-  h.human = true;
-  h.peerId = peerId;
-  h.profileName = prof ? prof.name : peerId;
-  h.wander.active = false;
-  h.seek.active = true;
-  h.evade.active = false;
-  hunters.push(h);
-  humanHunters.set(peerId, h);
-  return h;
+// --- Client mirror ---
+let clientRole = null;
+let clientWasAlive = false;
+let clientShownResults = false;
+function applyState(st) {
+  const prevPhase = phase;
+  phase = st.phase;
+  timeLeft = st.timeLeft;
+  if (phase === 'countdown') {
+    const n = Math.ceil(st.cd);
+    if (n !== lastCount && n > 0) { lastCount = n; showBanner(String(n)); soundTick(); }
+  } else if (prevPhase === 'countdown' && phase === 'playing') { showBanner('GO!', 'good'); soundGo(); }
+  if (phase !== 'countdown') lastCount = -1;
+
+  const seen = new Set();
+  for (const [id, name, ci, alive, kills, boostOn, shield, dx, dy, peak, flat] of st.snakes) {
+    seen.add(id);
+    let s = snakes.get(id);
+    if (!s || s.ci !== ci || s.name !== name) { if (s) removeSnake(id); s = makeSnake(id, name, ci, false); }
+    const wasAlive = s.alive;
+    s.alive = !!alive; s.kills = kills; s.boostOn = !!boostOn; s.shield = !!shield; s.peak = peak;
+    s.dir = { x: dx, y: dy };
+    const cells = [];
+    for (let i = 0; i < flat.length; i += 2) cells.push({ x: flat[i], y: flat[i + 1] });
+    if (!wasAlive && s.alive) { s.disp = cells.map(c => ({ x: c.x, z: c.y })); s.vis.rot = Math.atan2(dx, dy); }
+    s.cells = cells;
+    if (wasAlive && !s.alive && s.disp.length) {
+      spawnBurst(new THREE.Vector3(s.disp[0].x, 0.6, s.disp[0].z), s.color, 70, 7, 1);
+    }
+  }
+  for (const id of [...snakes.keys()]) if (!seen.has(id)) removeSnake(id);
+
+  food.clear();
+  const f = st.food;
+  for (let i = 0; i < f.length; i += 3) food.set(key(f[i], f[i + 1]), { x: f[i], y: f[i + 1], c: f[i + 2], born: 0 });
+
+  // feed + my own death/kill moments
+  for (const e of st.feed || []) {
+    if (e.seq <= lastFeedSeen) continue;
+    const mine = me();
+    if (mine && e.text.startsWith(mine.name + ' cut off ')) soundKill();
+  }
+  feed = st.feed || [];
+  const m = me();
+  if (m) {
+    if (clientWasAlive && !m.alive && phase === 'playing') {
+      soundDie(); shake = 0.6;
+      const last = feed[feed.length - 1];
+      showBanner(last && last.text.includes('cut off ' + m.name) ? 'Cut off!' : 'Ouch!', 'bad');
+    }
+    clientWasAlive = m.alive;
+  }
+  if (phase === 'over' && st.results && !clientShownResults) { clientShownResults = true; showResults(st.results); }
+  if (phase !== 'over' && clientShownResults) { clientShownResults = false; hideOverlay(); }
+  if ((phase === 'countdown' || phase === 'playing') && clientRole) hideOverlay();
+  if (phase === 'lobby' && clientRole) {
+    hideOverlay();
+    if (prevPhase !== 'lobby') showBanner('Waiting for the host to start…');
+  }
 }
 
-function removeHumanHunter(peerId) {
-  const h = humanHunters.get(peerId);
-  humanHunters.delete(peerId);
-  remoteInputs.delete(peerId);
-  if (!h) return;
-  scene.remove(h.group);
-  const i = hunters.indexOf(h);
-  if (i >= 0) hunters.splice(i, 1);
+function clientUpdate(dt) {
+  const k = 1 - Math.exp(-dt * 16);
+  for (const s of snakes.values()) {
+    if (!s.alive) { s.disp = []; continue; }
+    while (s.disp.length < s.cells.length) {
+      const last = s.disp[s.disp.length - 1] || { x: s.cells[0].x, z: s.cells[0].y };
+      s.disp.push({ x: last.x, z: last.z });
+    }
+    s.disp.length = s.cells.length;
+    for (let i = 0; i < s.cells.length; i++) {
+      s.disp[i].x += (s.cells[i].x - s.disp[i].x) * k;
+      s.disp[i].z += (s.cells[i].y - s.disp[i].z) * k;
+    }
+  }
 }
 
-function setMenuExtras(on) {
-  howto.style.display = on ? '' : 'none';
-  menuClassWrap.style.display = on ? '' : 'none';
-}
-function showOverlay(title, text, showLobby, showStart) {
-  overlayTitle.textContent = title;
-  if (text !== undefined) overlayText.textContent = text;
-  setMenuExtras(false);
-  lobbyEl.style.display = showLobby ? 'flex' : 'none';
-  rolePicker.style.display = 'none';
-  startBtn.style.display = showStart ? '' : 'none';
-  overlay.classList.remove('hidden');
-}
-
+// --- Join links / QR ---
 async function computeJoinUrl(room) {
   const q = '?room=' + room;
   const hn = location.hostname;
-  if (hn && hn !== 'localhost' && hn !== '127.0.0.1') {
-    return location.origin + '/' + q;
-  }
+  if (hn && hn !== 'localhost' && hn !== '127.0.0.1') return location.origin + '/' + q;
   try {
     const info = await (await fetch('/netinfo')).json();
-    const pick = info.urls.find(u => u.tail) || info.urls[0];
-    if (pick) return `http://${pick.address}:${info.port}/${q}`;
+    const pickU = info.urls.find(u => u.tail) || info.urls[0];
+    if (pickU) return `http://${pickU.address}:${info.port}/${q}`;
   } catch { /* fall through */ }
   return location.origin + '/' + q;
 }
-
 function showJoinQR(room) {
   qrPanel.style.display = 'block';
   qrUrl.textContent = 'Generating…';
   computeJoinUrl(room).then(url => {
     qrUrl.textContent = url;
-    QRCode.toCanvas(qrCanvas, url, {
-      width: 220, margin: 1,
-      color: { dark: '#0a0c10', light: '#ffffff' }
-    }, err => { if (err) qrUrl.textContent = 'QR error'; });
+    QRCode.toCanvas(qrCanvas, url, { width: 200, margin: 1, color: { dark: '#0a0c10', light: '#ffffff' } }, err => { if (err) qrUrl.textContent = 'QR error'; });
   });
 }
-qrClose.addEventListener('click', () => { qrPanel.style.display = 'none'; });
-
-function showRolePicker() {
-  overlayTitle.textContent = 'Room ' + roomCode;
-  overlayText.textContent = 'Name yourself, pick a class, then join the hunt';
-  setMenuExtras(false);
-  lobbyEl.style.display = 'none';
-  startBtn.style.display = 'none';
-  rolePicker.style.display = 'flex';
-  if (nameInput) nameInput.value = profile.name || '';
-  if (classSel) classSel.value = profile.classId || 'runner';
-  overlay.classList.remove('hidden');
-}
-
-function enterClientRole(role) {
-  clientRole = role;
-  clientView = 'fpv';
-  const nm = (nameInput.value || '').trim() || 'Hunter';
-  const cid = classSel.value || 'runner';
-  profile.name = nm;
-  profile.classId = cid;
-  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
-  net.send({ t: 'role', role, name: nm, classId: cid });
-  rolePicker.style.display = 'none';
-  overlay.classList.add('hidden');
-  touchpad.style.display = role === 'hunter' ? 'grid' : 'none';
-  viewToggle.style.display = role === 'hunter' ? 'block' : 'none';
-  viewToggle.textContent = 'View: FPV';
-}
-
-function updateClientFacing() {
-  let fx = 0, fz = 0;
-  if (keysHeld.has('left')) fx -= 1;
-  if (keysHeld.has('right')) fx += 1;
-  if (keysHeld.has('up')) fz -= 1;
-  if (keysHeld.has('down')) fz += 1;
-  if (fx || fz) {
-    const l = Math.hypot(fx, fz);
-    clientFacing.set(fx / l, 0, fz / l);
-  }
-}
-viewToggle.addEventListener('click', () => {
-  clientView = clientView === 'fpv' ? 'orbit' : 'fpv';
-  viewToggle.textContent = 'View: ' + (clientView === 'fpv' ? 'FPV' : '3rd');
-});
-
-roleHunterBtn.addEventListener('click', () => enterClientRole('hunter'));
-roleSpectateBtn.addEventListener('click', () => enterClientRole('spectator'));
-
-// On-screen D-pad for touch devices (sends the same input as WASD/arrows).
-document.querySelectorAll('#touchpad .pad').forEach(btn => {
-  const d = btn.dataset.dir;
-  const press = e => {
-    e.preventDefault();
-    try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    if (!keysHeld.has(d)) { keysHeld.add(d); sendClientInput(); }
-    btn.classList.add('active');
-  };
-  const release = e => {
-    e.preventDefault();
-    if (keysHeld.has(d)) { keysHeld.delete(d); sendClientInput(); }
-    btn.classList.remove('active');
-  };
-  btn.addEventListener('pointerdown', press);
-  btn.addEventListener('pointerup', release);
-  btn.addEventListener('pointercancel', release);
-  btn.addEventListener('pointerleave', release);
-});
-
-function startLocal() {
-  ensureAudio();
-  mode = 'local';
-  hostPanel.style.display = 'none';
-  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
-  viewToggle.style.display = 'none';
-  roomLine.textContent = '';
-  enterLobby(false);
-  beginMatch(false);
-}
-
-function startHost() {
-  ensureAudio();
-  mode = 'host';
-  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
-  phase = 'lobby';
-  running = false;
-  roomLine.textContent = 'Connecting…';
-  net.connect()
-    .then(() => net.send({ t: 'host' }))
-    .catch(() => { roomLine.textContent = 'No server — run: npm start'; });
-}
-
-function setupBossSnake(len) {
-  snake = [];
-  for (let i = 0; i < len; i++) snake.push({ x: -i, y: 0 });
-  prev = snake.map(s => ({ ...s }));
-  dir = { x: 1, y: 0 };
-  nextDir = { x: 1, y: 0 };
-}
-
-function enterLobby(showHostUI = true) {
-  phase = 'lobby';
-  running = false;
-  paused = false;
-  acc = 0;
-  score = 0;
-  pendingGrowth = 0;
-  outcome = null;
-  bossMaxHp = BOSS_BASE_HP;
-  bossHp = bossMaxHp;
-  timeLeft = MATCH_TIME;
-  bossPhase = 0;
-  bossSlowUntil = 0;
-  respawnAt = 0;
-  clearVenoms();
-  pendingDash.clear();
-  setupBossSnake(8);
-  hunters.forEach(h => scene.remove(h.group));
-  hunters = [];
-  humanHunters.clear();
-  hostHunter = null;
-  if (boss) { scene.remove(boss.group); boss = null; }
-  for (const key of [...fruits.keys()]) removeFruit(key);
-  removePowerup();
-  trailHistory.length = 0;
-  rebuildMeshes();
-  syncTerrain(0, 0);
-  spawnHostPlayer(4, 7);
-  for (const [id, role] of peerRoles) {
-    if (role === 'hunter' && !humanHunters.has(id)) createHumanHunter(id);
-  }
-  overlay.classList.add('hidden');
-  bossHud.style.display = 'block';
-  if (showHostUI) {
-    hostPanel.style.display = 'block';
-    hostRoomEl.textContent = roomCode;
-    if (hostClass) hostClass.value = profile.classId || 'runner';
-    updateHostPanel();
-  } else {
-    hostPanel.style.display = 'none';
-  }
-  statusEl.textContent = 'LOBBY — Chapter ' + chapter + ': The Coiled Serpent';
-}
-
-function beginMatch(fromHost = true) {
-  if (phase !== 'lobby') return;
-  phase = 'playing';
-  running = true;
-  paused = false;
-  acc = 0;
-  outcome = null;
-  // Scale the serpent with chapter and party size so co-op stays a challenge.
-  const humans = humanHunters.size;
-  bossMaxHp = Math.round(BOSS_BASE_HP * (1 + (chapter - 1) * 0.15) * (1 + Math.max(0, humans - 1) * 0.45));
-  bossHp = bossMaxHp;
-  timeLeft = MATCH_TIME;
-  bossPhase = 0;
-  bossSlowUntil = 0;
-  nextVenomAt = 0;
-  matchStartTime = gameTime;
-  dmgTotals.clear();
-  clearVenoms();
-  setupBossSnake(16 + (chapter - 1) * 4);
-  rebuildMeshes();
-  while (hunters.filter(h => !h.human).length < AI_ALLIES) hunters.push(createHunter(6, false, 10, 18));
-  for (const h of hunters) { h.hp = h.maxHp; h.dashReadyAt = 0; }
-  showBanner('Chapter ' + chapter + ' — Hunt the Serpent!');
-  syncFruit(0, 0);
-  hostPanel.style.display = 'none';
-  bossHud.style.display = 'block';
-  statusEl.textContent = mode === 'host' ? 'ROOM ' + roomCode : '';
-  if (mode === 'host' && fromHost) sendHostState();
-}
+$('qrClose').addEventListener('click', () => { qrPanel.style.display = 'none'; });
 
 function updateHostPanel() {
-  if (!hostPanel) return;
-  const names = [...humanHunters.values()].map(h => h.peerId === 'host' ? 'You' : (h.profileName || h.peerId));
-  hostPlayersEl.textContent = 'Players: ' + (1 + activePeers.size) + (names.length ? ' — ' + names.join(', ') : '');
-  beginBtn.disabled = humanHunters.size < 1;
-}
-
-function startJoin(joinCode) {
-  ensureAudio();
-  const code = (joinCode || prompt('Enter room code (e.g. ABCD)') || '').trim().toUpperCase();
-  if (!code) return;
-  mode = 'client';
-  clientRole = null;
-  restartBtn.style.display = 'none'; // only the host can restart
-  hostPanel.style.display = 'none';
-  viewToggle.style.display = 'none';
-  touchpad.style.display = 'none';
-  // clear any local preview world before mirroring the host
-  hunters.forEach(h => scene.remove(h.group));
-  hunters = [];
-  humanHunters.clear();
-  activePeers.clear();
-  remoteInputs.clear();
-  if (boss) { scene.remove(boss.group); boss = null; }
-  for (const key of [...fruits.keys()]) removeFruit(key);
-  removePowerup();
-  segments.forEach(s => scene.remove(s));
-  segments = [];
-  clientHunterMeshes.forEach(g => scene.remove(g));
-  clientHunterMeshes = [];
-  if (clientPowerupMesh) { scene.remove(clientPowerupMesh); clientPowerupMesh = null; }
-  trailHistory.length = 0;
-  lastTerrainKey = '';
-  roomLine.textContent = 'Connecting…';
-  net.connect()
-    .then(() => net.send({ t: 'join', room: code }))
-    .catch(() => { roomLine.textContent = 'No server — run: npm start'; });
+  const humans = [...snakes.values()].filter(s => !s.bot);
+  hostRoomEl.textContent = roomCode;
+  hostPlayersEl.replaceChildren();
+  for (const s of humans) {
+    const li = document.createElement('li');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = hex(s.color);
+    li.append(dot, document.createTextNode(s.id === myId ? s.name + ' (you)' : s.name));
+    hostPlayersEl.append(li);
+  }
+  beginBtn.textContent = humans.length > 1 ? `Start Round (${humans.length} players)` : 'Start Round (you + bots)';
 }
 
 net.on('hosted', m => {
   roomCode = m.room;
-  myId = m.id;
-  if (playersEl) playersEl.textContent = 'Players: 0';
+  phase = 'lobby';
+  hostPanel.style.display = 'block';
   showJoinQR(m.room);
-  enterLobby();
+  updateHostPanel();
+  hideOverlay();
 });
 net.on('joined', m => {
   myId = m.id;
   roomCode = m.room;
   reconnecting = false;
   if (clientRole) {
-    // reconnect: silently re-send the chosen role (with name/class so the profile is kept)
-    net.send({ t: 'role', role: clientRole, name: profile.name, classId: profile.classId });
-    touchpad.style.display = clientRole === 'hunter' ? 'grid' : 'none';
-    viewToggle.style.display = clientRole === 'hunter' ? 'block' : 'none';
-    overlay.classList.add('hidden');
-  } else {
-    showRolePicker();
+    net.send({ t: 'role', role: clientRole, name: myName });
+    return;
   }
+  overlayTitle.textContent = 'Party ' + roomCode;
+  overlayText.textContent = 'Pick a name and jump in.';
+  menuBtns.style.display = 'none';
+  joinBtns.style.display = 'flex';
+  roomLine.textContent = '';
 });
 net.on('error', m => { roomLine.textContent = m.msg || 'Error'; });
-net.on('peer-join', m => {
+net.on('role', m => {
   if (mode !== 'host') return;
-  activePeers.add(m.id);
-  if (playersEl) playersEl.textContent = 'Players: ' + activePeers.size;
+  const nm = String(m.name || 'Player').slice(0, 14) || 'Player';
+  if (m.role === 'player') {
+    if (!snakes.has(m.id)) {
+      const s = makeSnake(m.id, nm, freeColor(), false);
+      if (phase === 'countdown' || phase === 'playing') spawnSnake(s);
+      pushFeed(`${nm} joined the party`, s.color);
+      const bots = [...snakes.values()].filter(x => x.bot);
+      if (bots.length > 1 && (phase === 'lobby' || phase === 'over')) ensureBots();
+    }
+  } else removeSnake(m.id);
   updateHostPanel();
 });
 net.on('peer-leave', m => {
   if (mode !== 'host') return;
-  activePeers.delete(m.id);
-  peerRoles.delete(m.id);
-  removeHumanHunter(m.id);
-  if (playersEl) playersEl.textContent = 'Players: ' + activePeers.size;
+  const s = snakes.get(m.id);
+  if (s) pushFeed(`${s.name} left`, s.color);
+  removeSnake(m.id);
+  occDirty = true;
   updateHostPanel();
-});
-net.on('role', m => {
-  if (mode !== 'host') return;
-  activePeers.add(m.id);
-  peerRoles.set(m.id, m.role);
-  if (m.role === 'hunter') {
-    peerProfiles.set(m.id, { name: m.name || m.id, classId: m.classId || 'runner', level: m.level || 1 });
-    if (!humanHunters.has(m.id)) createHumanHunter(m.id);
-  } else {
-    peerProfiles.delete(m.id);
-    removeHumanHunter(m.id);
-  }
-  if (playersEl) playersEl.textContent = 'Players: ' + activePeers.size;
-  updateHostPanel();
-});
-net.on('profile', m => {
-  if (!m.profile) return;
-  profile = Object.assign(profile, m.profile);
-  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
 });
 net.on('input', m => {
   if (mode !== 'host') return;
-  remoteInputs.set(m.id, m.dir || { x: 0, z: 0 });
-  if (m.dash) pendingDash.add(m.id);
+  const s = snakes.get(m.id);
+  if (!s) return;
+  const d = m.dir || {};
+  if (d.x || d.z) pushTurn(s, d.x ? { x: Math.sign(d.x), y: 0 } : { x: 0, y: Math.sign(d.z) });
+  s.boost = !!m.dash;
 });
-net.on('state', m => { if (mode === 'client') applyClientState(m.state); });
+net.on('state', m => { if (mode === 'client') applyState(m.state); });
 net.on('host-left', () => {
-  if (mode === 'client') showOverlay('Host left', 'The host disconnected.', true, false);
+  if (mode !== 'client') return;
+  overlayTitle.textContent = 'Host left';
+  overlayText.textContent = 'The party is over — the host disconnected.';
+  resultsEl.style.display = 'none';
+  joinBtns.style.display = 'none';
+  menuBtns.style.display = 'flex';
+  overlay.classList.remove('hidden');
+  mode = 'menu';
 });
-net.on('_close', () => {
-  if (mode === 'client' && roomCode && !reconnecting) tryReconnect();
-});
+net.on('_close', () => { if (mode === 'client' && roomCode && !reconnecting) tryReconnect(); });
 
 let reconnecting = false;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2277,265 +1340,136 @@ async function tryReconnect() {
       await net.connect();
       net.send({ t: 'join', room: roomCode });
       await sleep(400);
-      if (!reconnecting) return; // 'joined' arrived
+      if (!reconnecting) return;
     } catch { /* retry */ }
   }
   reconnecting = false;
-  if (mode === 'client') showOverlay('Disconnected', 'Could not reconnect to the host.', true, false);
-}
-
-// --- Client-side world mirror (renders snapshots from the host) ---
-function applyClientState(st) {
-  if (!st) return;
-  clientPhase = st.phase || 'playing';
-  if (typeof st.bossHp === 'number') { bossHp = st.bossHp; bossMaxHp = st.bossMaxHp; timeLeft = st.timeLeft; outcome = st.outcome; chapter = st.chapter || 1; }
-  const newPhase = st.bossPhase || 0;
-  if (newPhase > bossPhase && clientPhase === 'playing') {
-    showBanner('The Serpent is ' + PHASES[newPhase].name + '!');
-    soundRoar();
-    clientShake = 0.5;
-  }
-  bossPhase = newPhase;
-  updateBossHud();
-  applyClientVenoms(st.venoms);
-  if (playersEl && st.players) playersEl.textContent = 'Players: ' + st.players.length;
-  applyClientSnake(st.segs, st.dir);
-  applyClientFruits(st.fruits);
-  applyClientHunters(st.hunters);
-  if (!clientRole) return; // still on the role picker
-  if (st.phase === 'lobby') {
-    overlay.classList.add('hidden');
-    statusEl.textContent = 'LOBBY — waiting for host to start';
-  } else if (st.outcome === 'win') {
-    if (overlay.classList.contains('hidden')) { soundWin(); showOverlay('The Serpent is Slain!', 'Victory! Your party prevailed.\n' + (st.report || ''), false, false); }
-  } else if (st.outcome === 'lose') {
-    if (overlay.classList.contains('hidden')) showOverlay('The Serpent Prevailed', 'Time ran out — waiting for the host.\n' + (st.report || ''), false, false);
-  } else {
-    overlay.classList.add('hidden');
-    statusEl.textContent = clientRole === 'spectator' ? 'SPECTATOR' : 'HUNTER';
+  if (mode === 'client') {
+    overlayTitle.textContent = 'Disconnected';
+    overlayText.textContent = 'Could not reconnect to the host.';
+    overlay.classList.remove('hidden');
   }
 }
 
-function applyClientSnake(segs, d) {
-  if (!segs || !segs.length) return;
-  const n = segs.length;
-  const oldLen = segments.length;
-  while (segments.length < n) {
-    const m = segments.length === 0 ? createHeadMesh() : createBodyMesh();
-    scene.add(m);
-    segments.push(m);
-  }
-  while (segments.length > n) scene.remove(segments.pop());
-  for (let i = 0; i < n; i++) {
-    const m = segments[i];
-    const tx = segs[i][0], tz = segs[i][1];
-    if (i >= oldLen || m.userData.tx === undefined) m.position.set(tx, SEGMENT_SIZE / 2 + 0.1, tz);
-    m.userData.tx = tx;
-    m.userData.tz = tz;
-  }
-  if (d) segments[0].userData.ry = Math.atan2(d[0], d[1]);
+// ---------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------
+let audioReady = false;
+function readName() {
+  myName = (nameInput.value || '').trim().slice(0, 14) || 'You';
+  try { localStorage.setItem('snakePartyName', myName); } catch { /* ignore */ }
+  return myName;
+}
+function begin() {
+  ensureAudio();
+  audioReady = true;
+  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
 }
 
-function applyClientFruits(list) {
-  if (!list) return;
-  const want = new Set();
-  for (const [x, y, k] of list) {
-    const key = x + ',' + y;
-    want.add(key);
-    if (!fruits.has(key)) spawnFruitAt(x, y, k ? 'poison' : 'good');
-  }
-  for (const key of [...fruits.keys()]) if (!want.has(key)) removeFruit(key);
+$('btnLocal').addEventListener('click', () => {
+  begin();
+  mode = 'local';
+  myId = 'host';
+  clearSnakes();
+  makeSnake('host', readName(), 0, false);
+  startRound();
+});
+$('btnHost').addEventListener('click', () => {
+  begin();
+  mode = 'host';
+  myId = 'host';
+  clearSnakes();
+  makeSnake('host', readName(), 0, false);
+  food.clear();
+  phase = 'lobby';
+  roomLine.textContent = 'Connecting…';
+  net.connect().then(() => net.send({ t: 'host' })).catch(() => { roomLine.textContent = 'No server — run: npm start'; mode = 'menu'; });
+});
+function startJoin(code) {
+  code = (code || prompt('Enter party code (e.g. ABCD)') || '').trim().toUpperCase();
+  if (!code) return;
+  mode = 'client';
+  clientRole = null;
+  clearSnakes();
+  food.clear();
+  roomLine.textContent = 'Connecting…';
+  net.connect().then(() => net.send({ t: 'join', room: code })).catch(() => { roomLine.textContent = 'No server — run: npm start'; });
 }
-
-let clientSelf = null;        // client: latest snapshot of own hunter
-let clientWasAlive = false;
-let clientDeadSince = 0;
-let clientShake = 0;
-function applyClientHunters(list) {
-  if (!list) return;
-  const oldLen = clientHunterMeshes.length;
-  while (clientHunterMeshes.length < list.length) {
-    const g = buildVillager();
-    scene.add(g);
-    clientHunterMeshes.push(g);
-  }
-  while (clientHunterMeshes.length > list.length) scene.remove(clientHunterMeshes.pop());
-  clientSelfIndex = -1;
-  const prevSelf = clientSelf;
-  clientSelf = null;
-  for (let i = 0; i < list.length; i++) {
-    const [x, z, size, boss, id, hp, cid, dash, dmg] = list[i];
-    const g = clientHunterMeshes[i];
-    if (i >= oldLen || g.userData.tx === undefined) g.position.set(x, 0, z);
-    g.userData.tx = x;
-    g.userData.tz = z;
-    g.scale.setScalar(boss ? 3 : 1.6);
-    const cls = CLASSES[cid] || CLASSES.runner;
-    if (g.userData.shirtMat && g.userData.cid !== cid) { g.userData.shirtMat.color.set(cls.color); g.userData.cid = cid; }
-    const isSelf = !!(id && id === myId);
-    setHpBar(g, (hp ?? 100) / 100, isSelf);
-    if (isSelf) {
-      clientSelfIndex = i;
-      clientSelf = { hp: (hp ?? 100) / 100, dash: (dash ?? 100) / 100, dmg: dmg || 0 };
-      if (prevSelf && clientSelf.hp < prevSelf.hp - 0.02) { clientShake = Math.max(clientShake, 0.1); soundHurt(); }
-    }
-  }
-  if (clientRole === 'hunter' && clientPhase === 'playing') {
-    if (clientSelf) clientWasAlive = true;
-    else if (clientWasAlive) { clientWasAlive = false; clientDeadSince = performance.now(); soundDeath(); }
-  }
-  if (clientSelf) scoreEl.textContent = 'Dmg: ' + clientSelf.dmg;
+$('btnJoin').addEventListener('click', () => { begin(); startJoin(); });
+function chooseRole(role) {
+  begin();
+  clientRole = role;
+  net.send({ t: 'role', role, name: readName() });
+  if (phase === 'lobby') showBanner('Waiting for the host to start…');
+  joinBtns.style.display = 'none';
+  if (role === 'spectator') touchpad.style.display = 'none';
+  hideOverlay();
 }
+$('btnPlay').addEventListener('click', () => chooseRole('player'));
+$('btnSpectate').addEventListener('click', () => chooseRole('spectator'));
+beginBtn.addEventListener('click', () => startRound());
+startBtn.addEventListener('click', () => {
+  if (mode === 'local' || mode === 'host') startRound();
+});
 
-const clientVenomMeshes = [];
-function applyClientVenoms(list) {
-  list = list || [];
-  while (clientVenomMeshes.length < list.length) clientVenomMeshes.push(makeVenomMesh());
-  while (clientVenomMeshes.length > list.length) {
-    const m = clientVenomMeshes.pop();
-    spawnBurst(new THREE.Vector3(m.position.x, 0.3, m.position.z), 0x7dff3b, 40, 6, 0.7);
-    soundVenom();
-    scene.remove(m);
-  }
-  for (let i = 0; i < list.length; i++) setVenomVisual(clientVenomMeshes[i], list[i][0], list[i][1], list[i][2]);
+// ---------------------------------------------------------------------------
+// Input: arrows/WASD to turn, Space/Shift to boost, swipe or D-pad on touch
+// ---------------------------------------------------------------------------
+const KEYS = {
+  ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+  w: { x: 0, y: -1 }, s: { x: 0, y: 1 }, a: { x: -1, y: 0 }, d: { x: 1, y: 0 },
+  W: { x: 0, y: -1 }, S: { x: 0, y: 1 }, A: { x: -1, y: 0 }, D: { x: 1, y: 0 }
+};
+function turn(d) {
+  if (phase !== 'playing' && phase !== 'countdown') return;
+  if (mode === 'client') net.send({ t: 'input', dir: { x: d.x, z: d.y }, dash: boostHeld });
+  else pushTurn(me(), d);
+  if (audioReady) soundTurn();
 }
-
-function applyClientPowerup(p) {
-  if (!p) {
-    if (clientPowerupMesh) { scene.remove(clientPowerupMesh); clientPowerupMesh = null; }
+function setBoost(on) {
+  if (boostHeld === on) return;
+  boostHeld = on;
+  boostBtn.classList.toggle('active', on);
+  if (mode === 'client') net.send({ t: 'input', dir: { x: 0, z: 0 }, dash: on });
+  else if (me()) me().boost = on;
+}
+window.addEventListener('keydown', e => {
+  if (document.activeElement === nameInput) {
+    if (e.key === 'Enter') $('btnLocal').click();
     return;
   }
-  if (!clientPowerupMesh) {
-    clientPowerupMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.4, 0),
-      new THREE.MeshStandardMaterial({ color: 0xff4dc4, emissive: 0xff4dc4, emissiveIntensity: 1.6, roughness: 0.2 })
-    );
-    scene.add(clientPowerupMesh);
-  }
-  clientPowerupMesh.position.set(p[0], 0.7, p[1]);
-}
+  if (e.code === 'Space' || e.key === 'Shift') { e.preventDefault(); setBoost(true); return; }
+  if ((e.key === 'p' || e.key === 'P') && mode === 'local') { paused = !paused; showBanner(paused ? 'Paused' : 'Go!'); return; }
+  const d = KEYS[e.key];
+  if (d) { e.preventDefault(); if (!e.repeat) turn(d); }
+});
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space' || e.key === 'Shift') setBoost(false);
+});
+window.addEventListener('blur', () => setBoost(false));
 
-function clientTick(dt, now) {
-  if (!segments.length) { composer.render(); return; }
+document.querySelectorAll('#touchpad .pad').forEach(btn => {
+  const d = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } }[btn.dataset.dir];
+  btn.addEventListener('pointerdown', e => { e.preventDefault(); turn(d); btn.classList.add('active'); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, () => btn.classList.remove('active'));
+});
+boostBtn.addEventListener('pointerdown', e => { e.preventDefault(); try { boostBtn.setPointerCapture(e.pointerId); } catch { /* ignore */ } setBoost(true); });
+for (const ev of ['pointerup', 'pointercancel']) boostBtn.addEventListener(ev, () => setBoost(false));
 
-  // Interpolate mirrored meshes toward their latest snapshot targets (20Hz -> 60fps).
-  const k = 1 - Math.exp(-dt * 14);
-  for (const m of segments) {
-    if (m.userData.tx !== undefined) {
-      m.position.x += (m.userData.tx - m.position.x) * k;
-      m.position.z += (m.userData.tz - m.position.z) * k;
-    }
-  }
-  if (segments[0].userData.ry !== undefined) {
-    let diff = segments[0].userData.ry - segments[0].rotation.y;
-    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-    segments[0].rotation.y += diff * k;
-  }
-  for (const g of clientHunterMeshes) {
-    if (g.userData.tx !== undefined) {
-      const dx = (g.userData.tx - g.position.x), dz = (g.userData.tz - g.position.z);
-      g.position.x += dx * k;
-      g.position.z += dz * k;
-      const sp = Math.hypot(dx, dz) * 14;
-      if (sp > 0.3) g.rotation.y = Math.atan2(dx, dz);
-      animateVillager(g, sp, now + g.position.x);
-    }
-  }
-  paintSegments();
-  tailMat.emissiveIntensity = 0.55 + Math.sin(now * 5) * 0.12;
-  updateParticles(dt);
-  const showHud = clientRole === 'hunter' && (clientPhase === 'playing' || clientPhase === 'lobby');
-  const dead = !clientSelf && clientPhase === 'playing' && clientDeadSince > 0;
-  updatePlayerHud(
-    clientSelf ? clientSelf.hp : 0,
-    clientSelf ? clientSelf.dash : 0,
-    dead ? Math.max(0, 3 - (performance.now() - clientDeadSince) / 1000) : -1,
-    showHud
-  );
-
-  // Follow this client's own hunter if it has one; otherwise watch the snake.
-  let focus;
-  if (clientSelfIndex >= 0 && clientHunterMeshes[clientSelfIndex]) {
-    focus = clientHunterMeshes[clientSelfIndex].position;
-  } else if (segments.length) {
-    focus = segments[0].position;
-  } else {
-    composer.render();
-    return;
-  }
-
-  const tk = Math.round(focus.x) + ',' + Math.round(focus.z);
-  if (tk !== lastTerrainKey) {
-    lastTerrainKey = tk;
-    syncTerrain(Math.round(focus.x), Math.round(focus.z));
-  }
-  if (segments.length) updateTrail();
-
-  const selfMesh = clientSelfIndex >= 0 ? clientHunterMeshes[clientSelfIndex] : null;
-  const fpv = clientRole === 'hunter' && clientView === 'fpv' && selfMesh;
-
-  if (fpv) {
-    // First-person: camera at the hunter's eyes, looking where you're heading.
-    updateClientFacing();
-    selfMesh.visible = false;
-    const eye = new THREE.Vector3(
-      selfMesh.position.x + clientFacing.x * 0.15,
-      1.15,
-      selfMesh.position.z + clientFacing.z * 0.15
-    );
-    camera.position.lerp(eye, 1 - Math.exp(-dt * 22));
-    const look = eye.clone().addScaledVector(clientFacing, 4);
-    look.y -= 0.5;
-    camera.lookAt(look);
-    if (Math.abs(camera.fov - 72) > 0.01) { camera.fov = 72; camera.updateProjectionMatrix(); }
-  } else {
-    for (const g of clientHunterMeshes) g.visible = true;
-    const camTarget = new THREE.Vector3(focus.x, focus.y, focus.z);
-    const desired = camTarget.clone().add(new THREE.Vector3(0, 16, 12));
-    camera.position.lerp(desired, 1 - Math.exp(-dt * 6));
-    camera.lookAt(camTarget);
-    if (Math.abs(camera.fov - BASE_FOV) > 0.01) { camera.fov = BASE_FOV; camera.updateProjectionMatrix(); }
-  }
-  if (clientShake > 0.001) {
-    camera.position.x += (Math.random() - 0.5) * clientShake;
-    camera.position.y += (Math.random() - 0.5) * clientShake;
-    clientShake *= Math.exp(-dt * 7);
-  }
-
-  sun.position.set(focus.x + 15, 25, focus.z + 12);
-  sun.target.position.set(focus.x, 0, focus.z);
-  sun.target.updateMatrixWorld();
-  for (const [, f] of fruits) f.mesh.rotation.y += dt * 1.5;
-  updateWeather(dt, now);
-  updateBossHud();
-  updateSerpentArrow(clientPhase === 'playing');
-  composer.render();
-}
-
-// Edge-of-screen pointer toward the serpent's head when it's off camera.
-const serpentArrow = document.getElementById('serpentArrow');
-const _proj = new THREE.Vector3();
-function updateSerpentArrow(active) {
-  if (!serpentArrow) return;
-  if (!active || !segments.length) { serpentArrow.style.display = 'none'; return; }
-  _proj.copy(segments[0].position).project(camera);
-  const behind = _proj.z > 1;
-  let x = _proj.x, y = _proj.y;
-  if (behind) { x = -x; y = -y; }
-  if (!behind && Math.abs(x) < 0.92 && Math.abs(y) < 0.88) { serpentArrow.style.display = 'none'; return; }
-  const ang = Math.atan2(y, x);
-  const m = Math.max(Math.abs(x) / 0.9, Math.abs(y) / 0.7, 1e-3);
-  x /= m; y /= m;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  serpentArrow.style.display = 'block';
-  serpentArrow.style.left = ((x + 1) / 2 * w) + 'px';
-  serpentArrow.style.top = ((1 - y) / 2 * h) + 'px';
-  serpentArrow.style.transform = `translate(-50%, -50%) rotate(${-ang}rad)`;
-}
+// Swipe anywhere on the playfield to turn.
+let swipe = null;
+canvas.addEventListener('pointerdown', e => { swipe = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener('pointermove', e => {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (Math.hypot(dx, dy) < 28) return;
+  turn(Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) });
+  swipe = { x: e.clientX, y: e.clientY };
+});
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) canvas.addEventListener(ev, () => { swipe = null; });
 
 function onResize() {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
   renderer.setSize(w, h, false);
   composer.setSize(w, h);
   camera.aspect = w / h;
@@ -2544,94 +1478,28 @@ function onResize() {
 window.addEventListener('resize', onResize);
 onResize();
 
-const KEYMAP = {
-  ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
-  w: { x: 0, y: -1 }, s: { x: 0, y: 1 }, a: { x: -1, y: 0 }, d: { x: 1, y: 0 }
-};
-
-function requestDash() {
-  if (mode === 'client') {
-    if (clientRole !== 'hunter') return;
-    const v = localInputVec();
-    net.send({ t: 'input', dir: v, dash: true });
-  } else if (hostHunter) {
-    pendingDash.add('host');
-  }
+// Attract mode behind the menu: a few bots roaming.
+function attract() {
+  myId = 'host';
+  for (let i = 0; i < 4; i++) makeSnake('bot-' + BOT_NAMES[i], BOT_NAMES[i], i + 1, true);
+  for (const s of snakes.values()) spawnSnake(s);
+  refillFood();
+  phase = 'playing';
+  timeLeft = 1e9;
+  feed = [];
 }
-
-window.addEventListener('keydown', e => {
-  if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
-  if (e.code === 'Space' || e.key === 'Shift') { e.preventDefault(); if (!e.repeat) requestDash(); return; }
-  if (e.key === 'p' || e.key === 'P') { if (running) paused = !paused; return; }
-  if (e.key === 'r' || e.key === 'R') { start(); return; }
-  const ck = CLIENT_KEYS[e.key];
-  if (!ck) return;
-  e.preventDefault();
-  if (!keysHeld.has(ck)) {
-    keysHeld.add(ck);
-    if (mode === 'client') sendClientInput();
-  }
-});
-
-window.addEventListener('keyup', e => {
-  const ck = CLIENT_KEYS[e.key];
-  if (ck && keysHeld.has(ck)) {
-    keysHeld.delete(ck);
-    if (mode === 'client') sendClientInput();
-  }
-});
-
-startBtn.addEventListener('click', start);
-restartBtn.addEventListener('click', start);
-btnLocal.addEventListener('click', startLocal);
-menuClass.value = profile.classId || 'runner';
-menuClass.addEventListener('change', () => {
-  profile.classId = menuClass.value;
-  if (hostClass) hostClass.value = profile.classId;
-  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
-});
-dashBtn.addEventListener('pointerdown', e => { e.preventDefault(); requestDash(); dashBtn.classList.add('active'); });
-for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) dashBtn.addEventListener(ev, () => dashBtn.classList.remove('active'));
-btnHost.addEventListener('click', startHost);
-btnJoin.addEventListener('click', startJoin);
-beginBtn.addEventListener('click', beginMatch);
-hostClass.addEventListener('change', () => {
-  profile.classId = hostClass.value;
-  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
-  if (hostHunter) {
-    const c = CLASSES[profile.classId];
-    hostHunter.classId = profile.classId;
-    hostHunter.maxHp = c.hp;
-    hostHunter.hp = Math.min(hostHunter.hp, c.hp);
-    hostHunter.dps = c.dps;
-    hostHunter.armor = c.armor;
-    hostHunter.dashCd = c.dashCd;
-    hostHunter.vehicle.maxSpeed = c.speed;
-    hostHunter.group.userData.shirtMat.color.set(c.color);
-  }
-});
-
-roomLine.textContent = '';
-lobbyEl.style.display = 'flex';
-startBtn.style.display = 'none';
-reset();
+attract();
 tick();
 
-// Scan-to-join: opening ?room=CODE auto-joins that room.
 const roomParam = new URLSearchParams(location.search).get('room');
-if (roomParam) startJoin(roomParam.toUpperCase());
+if (roomParam) startJoin(roomParam);
 
-// Debug hook for automated playtests: open with ?debug
 if (new URLSearchParams(location.search).has('debug')) {
-  window.__setBoss = (f) => { bossHp = bossMaxHp * f; };
   window.__dbg = () => ({
-    phase, bossHp: Math.round(bossHp), bossMaxHp, bossPhase, timeLeft: Math.round(timeLeft), outcome,
-    segs: segments.length, hunters: hunters.length, venoms: venoms.length,
-    hostHp: hostHunter ? Math.round(hostHunter.hp) : null, dmg: damageReport(),
-    me: hostHunter ? [hostHunter.vehicle.position.x, hostHunter.vehicle.position.z] : null,
-    head: segments.length ? [segments[0].position.x, segments[0].position.z] : null,
-    tail: segments.length ? [segments[segments.length - 2].position.x, segments[segments.length - 2].position.z] : null,
-    dashReady: hostHunter ? hostHunter.dashReadyAt <= gameTime : false,
-    venomPos: venoms.map(v => [v.x, v.z])
+    mode, phase, timeLeft: Math.round(timeLeft), food: food.size,
+    snakes: [...snakes.values()].map(s => ({ id: s.id, name: s.name, alive: s.alive, len: s.cells.length, kills: s.kills, peak: s.peak })),
+    me: me() && me().alive ? { head: me().cells[0], dir: me().dir, len: me().cells.length } : null,
+    feed: feed.map(f => f.text)
   });
+  window.__end = () => { timeLeft = 0.01; };
 }

@@ -3,93 +3,67 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Snake 3D</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Snake Party 3D</title>
   </head>
   <body>
     <div id="app">
-      <div id="hud">
-        <span id="score">Dmg: 0</span>
-        <span id="best">Best: 0</span>
-        <span id="players"></span>
-        <span id="status"></span>
-        <button id="restart" type="button">Restart</button>
-      </div>
       <canvas id="game"></canvas>
-      <div id="bossHud">
-        <div id="bossBar"><div id="bossFill"></div></div>
-        <div id="bossMeta"><span id="timer">3:00</span><span id="bossPhase">The Coiled Serpent</span><span id="bossPct">100%</span></div>
+
+      <div id="hud">
+        <div class="stat"><span>Length</span><b id="hudLen">—</b></div>
+        <div class="stat"><span>Cut-offs</span><b id="hudKills">0</b></div>
+        <div class="stat"><span>Rank</span><b id="hudRank">—</b></div>
+        <div class="stat"><span>Best</span><b id="hudBest">—</b></div>
       </div>
+      <div id="timer">2:00</div>
+      <ol id="board"></ol>
+      <div id="feed"></div>
       <div id="banner"></div>
-      <div id="serpentArrow" title="Serpent">➤</div>
-      <div id="playerHud">
-        <div id="respawn"></div>
-        <div class="bar"><div id="phpFill"></div><span id="phpText">HP 100%</span></div>
-        <div class="bar dash"><div id="dashFill"></div><span>DASH <kbd>Space</kbd></span></div>
+      <div id="flash"></div>
+
+      <div id="hostPanel">
+        <div class="hp-title">Party code <b id="hostRoom">----</b></div>
+        <ul id="hostPlayers"></ul>
+        <p class="hp-hint">Friends scan the QR code or open the link, then tap “Join as Snake”. Bots fill empty spots.</p>
+        <button id="beginBtn" type="button">Start Round</button>
       </div>
+
       <div id="qrPanel">
-        <div id="qrHead">
-          <span>Scan to join</span>
-          <button id="qrClose" type="button">×</button>
-        </div>
+        <div id="qrHead"><span>Scan to join</span><button id="qrClose" type="button">×</button></div>
         <canvas id="qrCanvas"></canvas>
         <div id="qrUrl"></div>
       </div>
+
       <div id="touchpad">
         <button class="pad" data-dir="up" type="button">▲</button>
         <button class="pad" data-dir="left" type="button">◀</button>
+        <button id="boostBtn" type="button">BOOST</button>
         <button class="pad" data-dir="right" type="button">▶</button>
         <button class="pad" data-dir="down" type="button">▼</button>
-        <button id="dashBtn" type="button">DASH</button>
       </div>
-      <div id="hostPanel">
-        <div class="hp-row">Room <b id="hostRoom">----</b></div>
-        <div id="hostPlayers" class="hp-row">Players: 0</div>
-        <select id="hostClass">
-          <option value="runner">Runner — fast</option>
-          <option value="warden">Warden — tanky</option>
-          <option value="mender">Mender — heals</option>
-          <option value="trapper">Trapper — slows</option>
-        </select>
-        <button id="beginBtn" type="button" disabled>Start Game</button>
-      </div>
-      <button id="viewToggle" type="button">View: FPV</button>
-      <div id="flash"></div>
+
       <div id="overlay">
-        <h1 id="overlayTitle">Snake 3D</h1>
-        <p id="overlayText">Co-op boss hunt — a party of villagers vs. the Coiled Serpent.</p>
+        <h1 id="overlayTitle">Snake Party 3D</h1>
+        <p id="overlayText">Eat to grow. Cut off your friends. Be the biggest snake when time runs out.</p>
         <ul id="howto">
-          <li><b>Move</b> WASD / arrows · <b>Dash</b> Space (brief invulnerability)</li>
-          <li>Strike the <b class="gold">glowing tail</b> for bonus damage — avoid the <b class="red">head</b>, it bites hard</li>
-          <li>Dodge the <b class="red">red venom rings</b> when the serpent enrages · back off to heal</li>
-          <li>Lure it over <b class="purple">dark poison fruit</b> to sicken and slow it</li>
-          <li>Slay it before the timer runs out</li>
+          <li><b>Turn</b> arrows / WASD · swipe on phones</li>
+          <li><b>Boost</b> hold Space — fast, but it burns your length</li>
+          <li>If your head hits another snake, you're out — and you drop your body as food</li>
+          <li>Rounds last 2 minutes · longest snake at the buzzer wins</li>
         </ul>
-        <label id="menuClassWrap">Class
-          <select id="menuClass">
-            <option value="runner">Runner — fast, quick dash</option>
-            <option value="warden">Warden — tanky, 40% armor</option>
-            <option value="mender">Mender — heals allies</option>
-            <option value="trapper">Trapper — hits slow the serpent</option>
-          </select>
-        </label>
-        <div id="lobby">
-          <button id="btnLocal" type="button">Single Player</button>
-          <button id="btnHost" type="button">Host Game</button>
-          <button id="btnJoin" type="button">Join Game</button>
+        <input id="nameInput" placeholder="Your name" maxlength="14" autocomplete="off" />
+        <div id="menuBtns">
+          <button id="btnLocal" class="primary" type="button">Play vs Bots</button>
+          <button id="btnHost" type="button">Host a Party</button>
+          <button id="btnJoin" type="button">Join a Party</button>
         </div>
-        <div id="rolePicker" style="display:none">
-          <input id="nameInput" placeholder="Your name" maxlength="16" autocomplete="off" />
-          <select id="classSel">
-            <option value="runner">Runner — fast, quick dash</option>
-            <option value="warden">Warden — tanky, 40% armor</option>
-            <option value="mender">Mender — heals allies</option>
-            <option value="trapper">Trapper — hits slow the serpent</option>
-          </select>
-          <button id="roleHunter" type="button">Play as Hunter</button>
-          <button id="roleSpectate" type="button">Spectate</button>
+        <div id="joinBtns">
+          <button id="btnPlay" class="primary" type="button">Join as Snake</button>
+          <button id="btnSpectate" type="button">Spectate</button>
         </div>
-        <button id="start" type="button" style="display:none">Play Again</button>
+        <div id="results"></div>
+        <button id="start" class="primary" type="button">Play Again</button>
         <p id="roomLine"></p>
       </div>
     </div>

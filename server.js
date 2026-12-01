@@ -63,29 +63,6 @@ const wss = new WebSocketServer({ server });
 let counter = 0;
 const rooms = new Map(); // code -> { host: ws, hostId, clients: Map<id, ws> }
 
-// --- Persistent hunter profiles (cross-device by name) ---
-const PROFILE_PATH = path.join(__dirname, 'profiles.json');
-let profiles = {};
-try { profiles = JSON.parse(fs.readFileSync(PROFILE_PATH, 'utf8')) || {}; } catch { profiles = {}; }
-let saveTimer = null;
-function saveProfiles() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { fs.writeFileSync(PROFILE_PATH, JSON.stringify(profiles, null, 2)); }
-    catch (e) { console.error('Failed to save profiles:', e.message); }
-  }, 200);
-}
-function getProfile(name) {
-  const key = String(name || '').trim().toLowerCase() || ('anon' + Date.now());
-  if (!profiles[key]) profiles[key] = { name: String(name || 'Hunter').slice(0, 16), level: 1, xp: 0, wins: 0, classId: 'runner' };
-  return profiles[key];
-}
-function addXp(prof, xp) {
-  prof.xp += xp || 0;
-  while (prof.xp >= prof.level * 100) { prof.xp -= prof.level * 100; prof.level++; }
-  saveProfiles();
-}
-
 function makeCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code;
@@ -144,26 +121,8 @@ wss.on('connection', (ws) => {
     if (msg.t === 'role') {
       const room = roomOf(ws);
       if (room && ws.role === 'client') {
-        const prof = getProfile(msg.name || ws.id);
-        if (msg.classId) prof.classId = msg.classId;
-        ws.profile = prof;
-        send(ws, { t: 'profile', profile: prof });
-        send(room.host, { t: 'role', id: ws.id, role: msg.role, name: prof.name, classId: prof.classId || 'runner', level: prof.level });
-      }
-      return;
-    }
-
-    if (msg.t === 'result') {
-      const room = roomOf(ws);
-      if (room && ws.role === 'host') {
-        for (const c of room.clients.values()) {
-          if (c.profile) {
-            addXp(c.profile, msg.xp || 0);
-            if (msg.win) c.profile.wins = (c.profile.wins || 0) + 1;
-            saveProfiles();
-            send(c, { t: 'profile', profile: c.profile });
-          }
-        }
+        const name = String(msg.name || '').trim().slice(0, 14) || 'Player';
+        send(room.host, { t: 'role', id: ws.id, role: msg.role === 'player' ? 'player' : 'spectator', name });
       }
       return;
     }
@@ -176,13 +135,6 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (msg.t === 'reset') {
-      const room = roomOf(ws);
-      if (room && ws.role === 'host') {
-        for (const c of room.clients.values()) send(c, { t: 'reset' });
-      }
-      return;
-    }
   });
 
   ws.on('close', () => {
@@ -210,7 +162,7 @@ server.listen(PORT, '0.0.0.0', () => {
     }
   }
   console.log('');
-  console.log('  Snake 3D LAN server is up.');
+  console.log('  Snake Party 3D server is up.');
   console.log('  Local:     http://localhost:' + PORT);
   if (urls.length) {
     console.log('  Share one of these with players on your network / tailnet:');
@@ -219,7 +171,7 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log('  (No external IPv4 found — check your network.)');
   }
   console.log('');
-  console.log('  Host clicks "Host Game"; others open a URL above and click "Join Game".');
+  console.log('  Host clicks "Host a Party"; friends scan the QR code or open a URL above.');
   console.log('  Tip: if MagicDNS is on you can also use  http://<machine-name>:' + PORT);
   console.log('');
 });
