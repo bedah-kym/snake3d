@@ -237,6 +237,16 @@ body.in-round #timer, body.in-round #board, body.in-round #feed { display: block
   -webkit-user-select: text;
   user-select: text;
 }
+#botLevelWrap { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+#botLevel {
+  font: inherit;
+  background: #141a26;
+  color: var(--text);
+  border: 1px solid #36425a;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 15px;
+}
 #menuBtns, #joinBtns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 #joinBtns { display: none; }
 #start { display: none; font-size: 18px; padding: 12px 30px; }

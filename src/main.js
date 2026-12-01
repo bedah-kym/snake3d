@@ -369,6 +369,7 @@ const soundKill = () => {
   blip({ freq: 523, dur: 0.08, type: 'triangle', vol: 0.12 });
   blip({ freq: 784, endFreq: 1046, dur: 0.16, type: 'triangle', vol: 0.13, delay: 0.08 });
 };
+const soundGold = () => [784, 988, 1175, 1568].forEach((f, i) => blip({ freq: f, dur: 0.12, type: 'square', vol: 0.08, delay: i * 0.05 }));
 const soundWin = () => [523, 659, 784, 1046].forEach((f, i) => blip({ freq: f, dur: 0.22, type: 'triangle', vol: 0.13, delay: i * 0.12 }));
 
 // ---------------------------------------------------------------------------
@@ -390,7 +391,13 @@ const FRUIT_COLOR = 0xff5c3a;
 const BOT_NAMES = ['Viper', 'Noodle', 'Slinky', 'Mamba', 'Zigzag', 'Pretzel', 'Wiggles', 'Sir Hiss'];
 const DIRS = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
 const key = (x, y) => x + ',' + y;
-const inArena = (x, y) => Math.abs(x) <= A && Math.abs(y) <= A;
+let arenaA = A;              // current playable half-size (shrinks at the end of a round)
+const SHRINK_AT = 30;         // seconds left when the walls start closing in
+const SHRINK_TO = 8;          // final half-size
+const GOLD_EVERY = 14;        // seconds between golden fruit
+const GOLD_VALUE = 5;
+const inArena = (x, y) => Math.abs(x) <= arenaA && Math.abs(y) <= arenaA;
+const edgeDist = (x, y) => arenaA - Math.max(Math.abs(x), Math.abs(y));
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 
 // ---------------------------------------------------------------------------
@@ -456,17 +463,43 @@ function buildWorld() {
     mesh.frustumCulled = false;
     scene.add(mesh);
   }
-  // Glowing walls
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x2b3442, emissive: 0x2aa8ff, emissiveIntensity: 0.35, roughness: 0.4 });
-  const len = 2 * A + 2;
-  for (const [x, z, sx, sz] of [[0, -A - 1, len + 1, 1], [0, A + 1, len + 1, 1], [-A - 1, 0, 1, len + 1], [A + 1, 0, 1, len + 1]]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(sx * 1, 0.55, sz * 1), wallMat);
-    wall.position.set(x, 0.27, z);
-    wall.castShadow = wall.receiveShadow = true;
-    scene.add(wall);
-  }
 }
 buildWorld();
+
+// Glowing walls that can close in, plus a red danger zone behind them.
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x2b3442, emissive: 0x2aa8ff, emissiveIntensity: 0.35, roughness: 0.4 });
+const walls = [0, 1, 2, 3].map(() => {
+  const w = new THREE.Mesh(new THREE.BoxGeometry(1, 0.55, 1), wallMat);
+  w.castShadow = w.receiveShadow = true;
+  scene.add(w);
+  return w;
+});
+const dangerMat = new THREE.MeshBasicMaterial({ color: 0xff2a3a, transparent: true, opacity: 0.32, depthWrite: false });
+const danger = [0, 1, 2, 3].map(() => {
+  const d = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), dangerMat);
+  d.rotation.x = -Math.PI / 2;
+  d.position.y = 0.03;
+  scene.add(d);
+  return d;
+});
+function placeWalls(a) {
+  const len = 2 * a + 3;
+  const spec = [[0, -a - 1, len, 1], [0, a + 1, len, 1], [-a - 1, 0, 1, len], [a + 1, 0, 1, len]];
+  spec.forEach(([x, z, sx, sz], i) => { walls[i].position.set(x, 0.27, z); walls[i].scale.set(sx, 1, sz); });
+  // danger strips cover the ring between the wall and the original edge
+  const gap = A - a;
+  danger.forEach(d => { d.visible = gap > 0; });
+  if (gap > 0) {
+    const outer = 2 * A + 1, mid = a + 1 + gap / 2;
+    danger[0].position.set(0, 0.03, -mid); danger[0].scale.set(outer, gap, 1);
+    danger[1].position.set(0, 0.03, mid); danger[1].scale.set(outer, gap, 1);
+    danger[2].position.set(-mid, 0.03, 0); danger[2].scale.set(gap, 2 * a + 1, 1);
+    danger[3].position.set(mid, 0.03, 0); danger[3].scale.set(gap, 2 * a + 1, 1);
+  }
+  wallMat.emissive.set(gap > 0 ? 0xff3a2a : 0x2aa8ff);
+  wallMat.emissiveIntensity = gap > 0 ? 0.8 : 0.35;
+}
+placeWalls(A);
 
 // ---------------------------------------------------------------------------
 // Snake visuals (shared by host and clients)
@@ -571,20 +604,21 @@ const food = new Map(); // key -> { x, y, c (palette idx or -1), born }
 const foodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.26, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), FOOD_CAP);
 foodMesh.frustumCulled = false;
 scene.add(foodMesh);
-function foodColor(c) { return c < 0 ? FRUIT_COLOR : PALETTE[c % PALETTE.length]; }
+function foodColor(c) { return c === -2 ? 0xffd23a : c < 0 ? FRUIT_COLOR : PALETTE[c % PALETTE.length]; }
 function drawFood(now) {
   let i = 0;
   for (const f of food.values()) {
     if (i >= FOOD_CAP) break;
     const fruit = f.c < 0;
+    const gold = f.c === -2;
     const age = Math.min(1, (now - (f.born || 0)) * 4);
-    const sc = (fruit ? 1.35 : 0.95) * (0.3 + 0.7 * age);
+    const sc = (gold ? 2.1 + Math.sin(now * 6) * 0.2 : fruit ? 1.35 : 0.95) * (0.3 + 0.7 * age);
     _p.set(f.x, 0.35 + Math.sin(now * 3 + f.x * 1.7 + f.y) * 0.08, f.y);
-    _q.setFromEuler(new THREE.Euler(now + f.x, now * 1.3 + f.y, 0));
+    _q.setFromEuler(new THREE.Euler(now + f.x, now * (gold ? 4 : 1.3) + f.y, 0));
     _s.setScalar(sc);
     _m.compose(_p, _q, _s);
     foodMesh.setMatrixAt(i, _m);
-    foodMesh.setColorAt(i, _c.set(foodColor(f.c)).multiplyScalar(fruit ? 1.6 : 1.3));
+    foodMesh.setColorAt(i, _c.set(foodColor(f.c)).multiplyScalar(gold ? 2.2 : fruit ? 1.6 : 1.3));
     i++;
   }
   foodMesh.count = i;
@@ -627,6 +661,7 @@ function makeSnake(id, name, ci, bot) {
     alive: false, respawnAt: 0, shieldUntil: 0, shield: false,
     boost: false, boostOn: false, burnAcc: 0, stepAcc: 0, grow: 0,
     kills: 0, peak: 0, target: null,
+    persona: bot ? (BOT_PERSONA[name] || 'greedy') : null,
     vis: makeVisual(name, color)
   };
   snakes.set(id, s);
@@ -671,8 +706,9 @@ function spawnSnake(s) {
   let best = null;
   for (let tries = 0; tries < 200; tries++) {
     const d = DIRS[Math.floor(Math.random() * 4)];
-    const x = Math.floor((Math.random() * 2 - 1) * (A - 5));
-    const y = Math.floor((Math.random() * 2 - 1) * (A - 5));
+    const r = Math.max(2, arenaA - 5);
+    const x = Math.floor((Math.random() * 2 - 1) * r);
+    const y = Math.floor((Math.random() * 2 - 1) * r);
     let ok = true;
     for (let k = -START_LEN; k <= 5 && ok; k++) if (occ.has(key(x + d.x * k, y + d.y * k))) ok = false;
     if (!ok) continue;
@@ -681,6 +717,7 @@ function spawnSnake(s) {
     if (!best || near > best.near) best = { x, y, d, near };
     if (near > 8) break;
   }
+  if (!best) { s.alive = false; s.respawnAt = gameTime + 0.5; return; } // no room yet: try again shortly
   const { x, y, d } = best;
   s.cells = [];
   for (let k = 0; k < START_LEN; k++) s.cells.push({ x: x - d.x * k, y: y - d.y * k });
@@ -714,12 +751,12 @@ function addFood(x, y, c) {
 }
 function refillFood() {
   let fruit = 0;
-  for (const f of food.values()) if (f.c < 0) fruit++;
+  for (const f of food.values()) if (f.c === -1) fruit++;
   const want = 18 + snakes.size * 3;
   if (occDirty) buildOcc();
   for (let guard = 0; fruit < want && guard < 60; guard++) {
-    const x = Math.floor((Math.random() * 2 - 1) * (A + 0.99));
-    const y = Math.floor((Math.random() * 2 - 1) * (A + 0.99));
+    const x = Math.floor((Math.random() * 2 - 1) * (arenaA + 0.99));
+    const y = Math.floor((Math.random() * 2 - 1) * (arenaA + 0.99));
     if (!inArena(x, y) || occ.has(key(x, y)) || food.has(key(x, y))) continue;
     addFood(x, y, -1);
     fruit++;
@@ -732,8 +769,10 @@ function pushFeed(text, color) {
   if (feed.length > 6) feed.shift();
 }
 
+const deathLog = { wall: 0, shrink: 0, self: 0, head: 0, cut: 0, gold: 0 };
 function killSnake(s, killer, cause) {
   if (!s.alive) return;
+  if (s.bot) deathLog[killer && killer !== s && cause !== 'head' ? 'cut' : arenaA < A && cause === 'wall' ? 'shrink' : cause]++;
   s.alive = false;
   s.respawnAt = gameTime + RESPAWN;
   // Drop most of the body as food in the snake's colour.
@@ -791,9 +830,12 @@ function stepSnake(s) {
   const f = food.get(k);
   if (f) {
     food.delete(k);
-    s.grow += 1;
-    spawnBurst(new THREE.Vector3(nh.x, 0.5, nh.y), foodColor(f.c), 8, 2.5, 0.35);
-    if (s.id === myId && mode !== 'client') soundEat();
+    const gold = f.c === -2;
+    s.grow += gold ? GOLD_VALUE : 1;
+    spawnBurst(new THREE.Vector3(nh.x, 0.5, nh.y), foodColor(f.c), gold ? 60 : 8, gold ? 6 : 2.5, gold ? 0.9 : 0.35);
+    if (gold) deathLog.gold++;
+    if (gold) pushFeed(`${s.name} grabbed the golden fruit (+${GOLD_VALUE})`, 0xffd23a);
+    if (s.id === myId && mode !== 'client') { if (gold) { soundGold(); showBanner('+' + GOLD_VALUE + '!', 'good'); } else soundEat(); }
   }
   s.peak = Math.max(s.peak, s.cells.length + s.grow);
   occDirty = true;
@@ -809,59 +851,159 @@ function burn(s) {
   occDirty = true;
 }
 
-// --- Bots: chase food, keep breathing room, sometimes try to cut you off ---
+// --- Bots ---------------------------------------------------------------
+// Each bot has a personality (what it wants) and the difficulty sets how well
+// it plays: how often it rethinks, how far it reads danger, how well it boosts.
+const PERSONAS = {
+  greedy: { label: 'greedy', food: 1.4, drops: 1.2, hunt: 0.15, caution: 0.8 },
+  hunter: { label: 'hunter', food: 0.9, drops: 1.0, hunt: 1.0, caution: 0.9 },
+  cautious: { label: 'cautious', food: 1.0, drops: 0.9, hunt: 0.05, caution: 1.8 },
+  scavenger: { label: 'scavenger', food: 0.8, drops: 2.6, hunt: 0.35, caution: 1.0 }
+};
+const BOT_PERSONA = { Viper: 'hunter', Noodle: 'greedy', Slinky: 'cautious', Mamba: 'hunter', Zigzag: 'scavenger', Pretzel: 'cautious', Wiggles: 'greedy', 'Sir Hiss': 'scavenger' };
+const LEVELS = {
+  easy: { rethink: 0.55, blunder: 0.03, readHeads: 0.35, aggro: 0.35, boostSkill: 0.25, noise: 2.2 },
+  normal: { rethink: 0.85, blunder: 0.01, readHeads: 0.75, aggro: 0.7, boostSkill: 0.6, noise: 0.9 },
+  hard: { rethink: 1, blunder: 0.002, readHeads: 1, aggro: 1, boostSkill: 1, noise: 0.35 }
+};
+let botLevel = readStore('snakePartyBots') || 'normal';
+if (!LEVELS[botLevel]) botLevel = 'normal';
+
+// Breadth-first count of reachable free cells, capped at `limit`.
 function floodSpace(x, y, limit) {
   const seen = new Set([key(x, y)]);
-  const q = [[x, y]];
-  while (q.length && seen.size < limit) {
-    const [cx, cy] = q.shift();
+  const q = [x, y];
+  for (let qi = 0; qi < q.length && seen.size < limit; qi += 2) {
+    const cx = q[qi], cy = q[qi + 1];
     for (const d of DIRS) {
       const nx = cx + d.x, ny = cy + d.y, k = key(nx, ny);
       if (seen.has(k) || blocked(nx, ny)) continue;
       seen.add(k);
-      q.push([nx, ny]);
+      q.push(nx, ny);
     }
   }
   return seen.size;
 }
-function botThink(s) {
-  if (occDirty) buildOcc();
-  const h = s.cells[0];
-  if (!s.target || !food.has(key(s.target.x, s.target.y)) || Math.random() < 0.03) {
-    const opts = [];
-    for (const f of food.values()) opts.push({ f, d: Math.abs(f.x - h.x) + Math.abs(f.y - h.y) - (f.c >= 0 ? 2 : 0) });
-    opts.sort((a, b) => a.d - b.d);
-    const pickF = opts[Math.floor(Math.random() * Math.min(3, opts.length))];
-    s.target = pickF ? { x: pickF.f.x, y: pickF.f.y } : { x: 0, y: 0 };
-  }
-  // pick a victim to cut off: a nearby, shorter-or-equal snake
-  let ambush = null;
+
+// Cells another snake's head could enter on its next step.
+function threatCells(self) {
+  const t = new Map();
   for (const o of snakes.values()) {
-    if (o === s || !o.alive || !o.cells.length || o.shield) continue;
+    if (o === self || !o.alive || o.shield || !o.cells.length) continue;
+    const oh = o.cells[0];
+    for (const d of DIRS) {
+      if (d.x === -o.dir.x && d.y === -o.dir.y) continue;
+      const k = key(oh.x + d.x, oh.y + d.y);
+      t.set(k, Math.max(t.get(k) || 0, d.x === o.dir.x && d.y === o.dir.y ? 1 : 0.6));
+    }
+  }
+  return t;
+}
+
+function pickFoodTarget(s, P) {
+  const h = s.cells[0];
+  let best = null, bestV = -Infinity;
+  for (const f of food.values()) {
+    const d = Math.abs(f.x - h.x) + Math.abs(f.y - h.y);
+    if (d > 26) continue;
+    let v = f.c === -2 ? 7 : f.c >= 0 ? P.drops : P.food;
+    // clusters (dropped bodies) are worth more
+    let near = 0;
+    for (const dd of DIRS) if (food.has(key(f.x + dd.x, f.y + dd.y))) near++;
+    v *= 1 + near * 0.35 * P.drops;
+    if (shrinking() && edgeDist(f.x, f.y) < 3) v *= 0.2;
+    const score = v / (d + 2) + Math.random() * 0.02;
+    if (score > bestV) { bestV = score; best = { x: f.x, y: f.y }; }
+  }
+  return best || { x: 0, y: 0 };
+}
+
+// Find a snake worth cutting off and the cell in front of its head to aim for.
+function pickVictim(s, P, L) {
+  if (Math.random() > P.hunt * L.aggro) return null;
+  const h = s.cells[0];
+  let best = null, bestD = Infinity;
+  for (const o of snakes.values()) {
+    if (o === s || !o.alive || o.shield || !o.cells.length) continue;
     const oh = o.cells[0];
     const d = Math.abs(oh.x - h.x) + Math.abs(oh.y - h.y);
-    if (d < 7 && o.cells.length <= s.cells.length + 3) ambush = { x: oh.x + o.dir.x * 3, y: oh.y + o.dir.y * 3 };
+    if (d > 11 || d >= bestD) continue;
+    // prefer juicy targets: anything at least half our size
+    if (o.cells.length * 2 < s.cells.length && o.id !== myId) continue;
+    bestD = d;
+    const lead = Math.max(2, Math.min(6, Math.round(d / 2)));
+    best = { x: oh.x + o.dir.x * lead, y: oh.y + o.dir.y * lead, o, d };
   }
-  const goal = ambush && Math.random() < 0.7 ? ambush : s.target;
-  const need = s.cells.length + 4;
-  let best = null, bestScore = -Infinity;
+  if (best && !inArena(best.x, best.y)) return null;
+  return best;
+}
+
+function botThink(s) {
+  const L = LEVELS[botLevel];
+  const P = PERSONAS[s.persona] || PERSONAS.greedy;
+  if (occDirty) buildOcc();
+  const h = s.cells[0];
+  const straight = { x: h.x + s.dir.x, y: h.y + s.dir.y };
+  // Slower bots only rethink some steps, as long as going straight is safe.
+  if (Math.random() > L.rethink && !blocked(straight.x, straight.y) && edgeDist(straight.x, straight.y) > 1) return;
+
+  if (!s.target || !food.has(key(s.target.x, s.target.y)) || Math.random() < 0.08) s.target = pickFoodTarget(s, P);
+  const victim = pickVictim(s, P, L);
+  const goal = victim || s.target;
+  const threats = Math.random() < L.readHeads ? threatCells(s) : new Map();
+  const len = s.cells.length + s.grow;
+  const need = len + 3;
+  const shrink = shrinking();
+
+  let best = null, bestScore = -Infinity, bestSpace = 0;
   for (const d of DIRS) {
     if (d.x === -s.dir.x && d.y === -s.dir.y) continue;
     const nx = h.x + d.x, ny = h.y + d.y;
     let score;
-    if (blocked(nx, ny)) score = -1000;
+    let space = 0;
+    if (blocked(nx, ny)) score = -1e4;
     else {
-      const space = floodSpace(nx, ny, need * 2);
-      score = -(Math.abs(goal.x - nx) + Math.abs(goal.y - ny));
-      if (space < need) score -= 400 - space;
-      score += Math.random() * 0.8;
-      if (d.x === s.dir.x && d.y === s.dir.y) score += 0.3; // slight preference to go straight
+      space = floodSpace(nx, ny, need * 2 + 10);
+      score = -(Math.abs(goal.x - nx) + Math.abs(goal.y - ny)) * (victim ? 1.3 : 1);
+      if (space < need) score -= 2000 - space * 10;       // never crawl into a dead end
+      else score += Math.min(space, need * 2) * 0.02 * P.caution;
+      const risk = threats.get(key(nx, ny)) || 0;
+      score -= risk * 60 * P.caution;                       // don't trade heads
+      const e = edgeDist(nx, ny);
+      if (e < 2) score -= (2 - e) * 1.5 * P.caution;
+      if (shrink && e < 4) score -= (4 - e) * 6;            // stay away from closing walls
+      score += Math.random() * L.noise;
+      if (d.x === s.dir.x && d.y === s.dir.y) score += 0.25;
     }
-    if (score > bestScore) { bestScore = score; best = d; }
+    if (score > bestScore) { bestScore = score; best = d; bestSpace = space; }
   }
-  if (Math.random() < 0.015) best = DIRS[Math.floor(Math.random() * 4)]; // the occasional blunder
+  // Boxed in: follow our own tail, which is the space that opens up next.
+  if (bestSpace < need && L.rethink >= 0.85 && s.cells.length > 4) {
+    const tail = s.cells[s.cells.length - 1];
+    let tb = null, td = Infinity;
+    for (const d of DIRS) {
+      if (d.x === -s.dir.x && d.y === -s.dir.y) continue;
+      const nx = h.x + d.x, ny = h.y + d.y;
+      if (blocked(nx, ny)) continue;
+      const dist = Math.abs(tail.x - nx) + Math.abs(tail.y - ny);
+      if (dist < td) { td = dist; tb = d; }
+    }
+    if (tb) best = tb;
+  }
+  if (Math.random() < L.blunder) best = DIRS[Math.floor(Math.random() * 4)];
   if (best && !(best.x === -s.dir.x && best.y === -s.dir.y)) s.queue = [best];
-  s.boost = !!ambush && s.cells.length > 10 && Math.random() < 0.6;
+
+  // Boost to close a cut-off, or to escape a head bearing down on us.
+  let wantBoost = false;
+  if (victim && victim.d <= 7 && len > MIN_BOOST_LEN + 4) wantBoost = true;
+  if (bestSpace >= need && threats.size) {
+    for (const o of snakes.values()) {
+      if (o === s || !o.alive || !o.cells.length) continue;
+      const oh = o.cells[0];
+      if (Math.abs(oh.x - h.x) + Math.abs(oh.y - h.y) <= 2 && len > MIN_BOOST_LEN + 2) wantBoost = true;
+    }
+  }
+  s.boost = wantBoost && Math.random() < L.boostSkill;
 }
 
 // ---------------------------------------------------------------------------
@@ -883,6 +1025,9 @@ function ensureBots() {
 function startRound() {
   ensureBots();
   food.clear();
+  arenaA = A;
+  placeWalls(A);
+  nextGoldAt = gameTime + COUNTDOWN + 8;
   for (const s of snakes.values()) {
     s.kills = 0;
     s.peak = 0;
@@ -956,6 +1101,7 @@ function showResults(rows) {
   menuBtns.style.display = 'none';
   joinBtns.style.display = 'none';
   nameInput.style.display = 'none';
+  $('botLevelWrap').style.display = 'none';
   startBtn.style.display = mode === 'client' ? 'none' : 'inline-block';
   startBtn.textContent = mode === 'host' ? 'Next Round' : 'Play Again';
   roomLine.textContent = mode === 'client' ? 'Waiting for the host to start the next round…' : '';
@@ -983,6 +1129,37 @@ function fmtTime(s) {
 // ---------------------------------------------------------------------------
 // Host simulation
 // ---------------------------------------------------------------------------
+let nextGoldAt = 0;
+function shrinking() { return arenaA < A || (phase === 'playing' && mode !== 'menu' && timeLeft < SHRINK_AT + 4); }
+function spawnGold() {
+  if (occDirty) buildOcc();
+  for (let t = 0; t < 80; t++) {
+    const r = Math.max(2, arenaA - 3);
+    const x = Math.floor((Math.random() * 2 - 1) * r), y = Math.floor((Math.random() * 2 - 1) * r);
+    if (occ.has(key(x, y)) || food.has(key(x, y))) continue;
+    food.delete(key(x, y));
+    addFood(x, y, -2);
+    pushFeed('A golden fruit appeared! (+' + GOLD_VALUE + ')', 0xffd23a);
+    spawnBurst(new THREE.Vector3(x, 0.6, y), 0xffd23a, 40, 4, 0.8);
+    return;
+  }
+}
+function updateShrink() {
+  if (mode === 'menu' || timeLeft > SHRINK_AT) return;
+  const f = 1 - Math.max(0, timeLeft) / SHRINK_AT;
+  const target = Math.round(A - (A - SHRINK_TO) * f);
+  if (target >= arenaA) return;
+  if (arenaA === A) { showBanner('The walls are closing in!', 'bad'); soundTick(); pushFeed('The arena is shrinking!', 0xff3a2a); }
+  arenaA = target;
+  placeWalls(arenaA);
+  shake = Math.max(shake, 0.15);
+  for (const [k, f2] of food) if (!inArena(f2.x, f2.y)) food.delete(k);
+  for (const s of snakes.values()) {
+    if (s.alive && s.cells.length && !inArena(s.cells[0].x, s.cells[0].y)) killSnake(s, null, 'wall');
+  }
+  occDirty = true;
+}
+
 function isBoosting(s) { return s.boost && s.cells.length + s.grow > MIN_BOOST_LEN; }
 
 function hostUpdate(dt) {
@@ -995,6 +1172,11 @@ function hostUpdate(dt) {
   }
   if (phase !== 'playing') return;
   timeLeft -= dt;
+  updateShrink();
+  if (mode !== 'menu' && gameTime >= nextGoldAt) {
+    nextGoldAt = gameTime + GOLD_EVERY;
+    if (![...food.values()].some(f => f.c === -2)) spawnGold();
+  }
   for (const s of snakes.values()) {
     if (!s.alive) {
       if (gameTime >= s.respawnAt) spawnSnake(s);
@@ -1139,6 +1321,7 @@ function sendState() {
     phase,
     timeLeft: Math.round(timeLeft * 10) / 10,
     cd: phase === 'countdown' ? Math.max(0, countdownEnd - gameTime) : 0,
+    a: arenaA,
     snakes: [...snakes.values()].map(s => [
       s.id, s.name, s.ci, s.alive ? 1 : 0, s.kills, s.boostOn ? 1 : 0, s.shield ? 1 : 0,
       s.dir.x, s.dir.y, s.peak, s.cells.flatMap(c => [c.x, c.y])
@@ -1158,6 +1341,11 @@ function applyState(st) {
   const prevPhase = phase;
   phase = st.phase;
   timeLeft = st.timeLeft;
+  if (typeof st.a === 'number' && st.a !== arenaA) {
+    if (st.a < arenaA && arenaA === A) showBanner('The walls are closing in!', 'bad');
+    arenaA = st.a;
+    placeWalls(arenaA);
+  }
   if (phase === 'countdown') {
     const n = Math.ceil(st.cd);
     if (n !== lastCount && n > 0) { lastCount = n; showBanner(String(n)); soundTick(); }
@@ -1284,6 +1472,7 @@ net.on('joined', m => {
   overlayText.textContent = 'Pick a name and jump in.';
   menuBtns.style.display = 'none';
   joinBtns.style.display = 'flex';
+  $('botLevelWrap').style.display = 'none';
   roomLine.textContent = '';
 });
 net.on('error', m => { roomLine.textContent = m.msg || 'Error'; });
@@ -1367,6 +1556,12 @@ function begin() {
   touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
 }
 
+const botLevelSel = $('botLevel');
+botLevelSel.value = botLevel;
+botLevelSel.addEventListener('change', () => {
+  botLevel = botLevelSel.value;
+  try { localStorage.setItem('snakePartyBots', botLevel); } catch { /* ignore */ }
+});
 $('btnLocal').addEventListener('click', () => {
   begin();
   mode = 'local';
@@ -1503,4 +1698,20 @@ if (new URLSearchParams(location.search).has('debug')) {
     feed: feed.map(f => f.text)
   });
   window.__end = () => { timeLeft = 0.01; };
+  // Fast-forward the host simulation without rendering (bot benchmarks).
+  window.__sim = (sec, level) => {
+    if (level) botLevel = level;
+    const stats = {};
+    const origKill = killSnake;
+    feed = [];
+    for (let t = 0; t < sec && phase !== 'over'; t += 0.05) {
+      gameTime += 0.05;
+      const before = new Map([...snakes.values()].map(x => [x.id, x.alive]));
+      hostUpdate(0.05);
+      for (const x of snakes.values()) if (before.get(x.id) && !x.alive) (stats[x.name] ??= { deaths: 0 }).deaths++;
+    }
+    const log = { ...deathLog };
+    for (const k in deathLog) deathLog[k] = 0;
+    return { phase, arenaA, stats, log, snakes: [...snakes.values()].map(x => ({ n: x.name, p: x.persona, len: x.alive ? x.cells.length : 0, kills: x.kills, peak: x.peak })), feed: feed.map(f => f.text) };
+  };
 }

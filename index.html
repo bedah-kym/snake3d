@@ -50,9 +50,17 @@
           <li><b>Turn</b> arrows / WASD · swipe on phones</li>
           <li><b>Boost</b> hold Space — fast, but it burns your length</li>
           <li>If your head hits another snake, you're out — and you drop your body as food</li>
+          <li>Grab the <b>golden fruit</b> for +5 · the walls close in for the last 30 seconds</li>
           <li>Rounds last 2 minutes · longest snake at the buzzer wins</li>
         </ul>
         <input id="nameInput" placeholder="Your name" maxlength="14" autocomplete="off" />
+        <label id="botLevelWrap">Bots
+          <select id="botLevel">
+            <option value="easy">Easy — relaxed</option>
+            <option value="normal">Normal — sneaky</option>
+            <option value="hard">Hard — ruthless</option>
+          </select>
+        </label>
         <div id="menuBtns">
           <button id="btnLocal" class="primary" type="button">Play vs Bots</button>
           <button id="btnHost" type="button">Host a Party</button>
