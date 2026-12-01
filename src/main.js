@@ -1343,8 +1343,12 @@ function updateHud() {
   if (bk !== boardKey) {
     boardKey = bk;
     boardEl.replaceChildren();
-    for (const r of rows.slice(0, 8)) {
+    rows.slice(0, 8).forEach((r, idx) => {
       const li = document.createElement('li');
+      const rk = document.createElement('span');
+      rk.className = 'rk';
+      rk.textContent = String(idx + 1);
+      li.append(rk);
       if (r.id === myId) li.className = 'me';
       if (r.id === crownId) li.classList.add('crown');
       if (!r.alive) li.classList.add('dead');
@@ -1358,7 +1362,7 @@ function updateHud() {
       ln.textContent = r.alive ? String(r.len) : '✕';
       li.append(dot, nm, ln);
       boardEl.append(li);
-    }
+    });
   }
   // kill feed
   for (const f of feed) {
@@ -1383,6 +1387,7 @@ function tick() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const now = clock.elapsedTime;
 
+  stickSteer(now);
   if (mode === 'client') clientUpdate(dt);
   else if (!paused) {
     gameTime += dt;
@@ -1652,7 +1657,7 @@ function readName() {
 function begin() {
   ensureAudio();
   audioReady = true;
-  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
+  touchpad.style.display = '';
 }
 
 const botLevelSel = $('botLevel');
@@ -1697,7 +1702,7 @@ function chooseRole(role) {
   net.send({ t: 'role', role, name: readName() });
   if (phase === 'lobby') showBanner('Waiting for the host to start…');
   joinBtns.style.display = 'none';
-  if (role === 'spectator') touchpad.style.display = 'none';
+  if (role === 'spectator') touchpad.style.display = 'none'; else touchpad.style.display = '';
   hideOverlay();
 }
 $('btnPlay').addEventListener('click', () => chooseRole('player'));
@@ -1710,7 +1715,7 @@ startBtn.addEventListener('click', () => {
 net.on('skip', () => { if (mode === 'host' && phase === 'over') startRound(); });
 
 // ---------------------------------------------------------------------------
-// Input: arrows/WASD to turn, Space/Shift to boost, swipe or D-pad on touch
+// Input: arrows/WASD to turn, Space/Shift to boost, joystick + BOOST on touch
 // ---------------------------------------------------------------------------
 const KEYS = {
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -1746,25 +1751,86 @@ window.addEventListener('keyup', e => {
 });
 window.addEventListener('blur', () => setBoost(false));
 
-document.querySelectorAll('#touchpad .pad').forEach(btn => {
-  const d = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } }[btn.dataset.dir];
-  btn.addEventListener('pointerdown', e => { e.preventDefault(); turn(d); btn.classList.add('active'); });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, () => btn.classList.remove('active'));
-});
 boostBtn.addEventListener('pointerdown', e => { e.preventDefault(); try { boostBtn.setPointerCapture(e.pointerId); } catch { /* ignore */ } setBoost(true); });
 for (const ev of ['pointerup', 'pointercancel']) boostBtn.addEventListener(ev, () => setBoost(false));
 
-// Swipe anywhere on the playfield to turn.
-let swipe = null;
-canvas.addEventListener('pointerdown', e => { swipe = { x: e.clientX, y: e.clientY }; });
-canvas.addEventListener('pointermove', e => {
-  if (!swipe) return;
-  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
-  if (Math.hypot(dx, dy) < 28) return;
-  turn(Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) });
-  swipe = { x: e.clientX, y: e.clientY };
+// Floating joystick: touch anywhere on the left side and drag. The snake
+// turns toward whichever way the stick points most (it lives on a grid).
+const stickZone = $('stickZone');
+const stickBase = $('stickBase');
+const stickKnob = $('stickKnob');
+const STICK_R = 52;        // knob travel in px
+const STICK_DEAD = 14;     // ignore tiny wobbles
+let stick = null;          // { id, cx, cy, dir }
+function placeBase(cx, cy) {
+  stickBase.style.left = cx + 'px';
+  stickBase.style.top = cy + 'px';
+}
+function resetStick() {
+  stick = null;
+  stickBase.classList.remove('live');
+  stickBase.style.left = stickBase.style.top = '';
+  stickKnob.style.transform = '';
+}
+stickZone.addEventListener('pointerdown', e => {
+  if (stick) return;
+  e.preventDefault();
+  try { stickZone.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const r = stickZone.getBoundingClientRect();
+  // keep the whole base on screen
+  const cx = Math.max(70, Math.min(r.width - 70, e.clientX - r.left));
+  const cy = Math.max(70, Math.min(r.height - 70, e.clientY - r.top));
+  stick = { id: e.pointerId, cx: cx + r.left, cy: cy + r.top, dir: null };
+  placeBase(cx, cy);
+  stickBase.classList.add('live');
+  stickZone.classList.add('used');
 });
-for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) canvas.addEventListener(ev, () => { swipe = null; });
+stickZone.addEventListener('pointermove', e => {
+  if (!stick || e.pointerId !== stick.id) return;
+  let dx = e.clientX - stick.cx, dy = e.clientY - stick.cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > STICK_R) { dx *= STICK_R / dist; dy *= STICK_R / dist; }
+  stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  if (dist < STICK_DEAD) return;
+  // Hysteresis near the diagonals so the snake doesn't zig-zag by accident.
+  const ax = Math.abs(dx), ay = Math.abs(dy);
+  let d = null;
+  const cur = stick.dir;
+  const bias = 1.3;
+  if (cur && cur.x !== 0 && ax * bias >= ay) d = { x: Math.sign(dx), y: 0 };
+  else if (cur && cur.y !== 0 && ay * bias >= ax) d = { x: 0, y: Math.sign(dy) };
+  else d = ax > ay ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
+  stick.dx = dx; stick.dy = dy;
+  if (!cur || d.x !== cur.x || d.y !== cur.y) {
+    stick.dir = d;
+    stick.sentAt = 0;
+    try { navigator.vibrate && navigator.vibrate(8); } catch { /* ignore */ }
+  }
+});
+
+// While the stick is held, keep steering the snake toward it (called every frame).
+// Pulling straight back makes a tight U-turn: sidestep, then reverse.
+function stickSteer(now) {
+  if (!stick || !stick.dir) return;
+  const m = me();
+  if (!m || !m.alive) return;
+  const cur = m.queue && m.queue.length ? m.queue[m.queue.length - 1] : m.dir;
+  const d = stick.dir;
+  if (d.x === cur.x && d.y === cur.y) return;
+  if (now - (stick.sentAt || 0) < 0.15) return;
+  stick.sentAt = now;
+  if (d.x === -cur.x && d.y === -cur.y) {
+    const side = cur.x !== 0 ? { x: 0, y: Math.sign(stick.dy) || 1 } : { x: Math.sign(stick.dx) || 1, y: 0 };
+    turn(side);
+    turn(d);
+  } else turn(d);
+}
+for (const ev of ['pointerup', 'pointercancel']) {
+  stickZone.addEventListener(ev, e => { if (stick && e.pointerId === stick.id) resetStick(); });
+}
+
+// Phones: the leaderboard is a compact chip; tap it to see everyone.
+boardEl.addEventListener('click', () => boardEl.classList.toggle('open'));
 
 function onResize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;

@@ -127,7 +127,7 @@ body.in-round #timer, body.in-round #board, body.in-round #feed { display: block
   padding: 3px 2px;
   counter-increment: rank;
 }
-#board li::before { content: counter(rank); width: 18px; color: var(--muted); font-size: 12px; }
+#board li .rk { width: 18px; flex: none; color: var(--muted); font-size: 12px; }
 #board li .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
 #board li b { margin-left: 10px; font-variant-numeric: tabular-nums; }
 #board li.me { color: var(--accent); font-weight: 700; }
@@ -311,52 +311,100 @@ body.in-round #timer, body.in-round #board, body.in-round #feed { display: block
 #qrCanvas { display: block; border-radius: 6px; }
 #qrUrl { margin-top: 6px; font-size: 11px; color: var(--accent); max-width: 200px; word-break: break-all; -webkit-user-select: text; user-select: text; }
 
-/* ---- Touch controls ---- */
+/* ---- Touch controls: floating joystick + boost ---- */
 #touchpad {
   position: absolute;
-  right: 18px;
-  bottom: 18px;
-  display: none !important;
-  grid-template-columns: repeat(3, 62px);
-  grid-template-rows: repeat(3, 62px);
-  gap: 8px;
+  inset: 0;
   z-index: 5;
+  pointer-events: none;
+  display: none !important;
+}
+body.touch #touchpad { display: block !important; }
+#stickZone {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 62%;
+  height: 58%;
+  pointer-events: auto;
   touch-action: none;
 }
-body.touch #touchpad { display: grid !important; }
-#touchpad .pad, #boostBtn {
-  background: rgba(30, 36, 48, 0.6);
-  border: 1px solid #3a4256;
-  border-radius: 14px;
-  font-size: 22px;
+#stickBase {
+  position: absolute;
+  left: 92px;
+  top: calc(100% - 110px);
+  width: 128px;
+  height: 128px;
+  margin: -64px 0 0 -64px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.14));
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+#stickBase.live { opacity: 1; transition: none; }
+#stickKnob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 58px;
+  height: 58px;
+  margin: -29px 0 0 -29px;
+  border-radius: 50%;
+  background: rgba(77, 255, 136, 0.85);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+#stickHint {
+  position: absolute;
+  left: 92px;
+  bottom: 10px;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+  white-space: nowrap;
+  text-shadow: 0 1px 3px #000;
+}
+#stickZone.used #stickHint { display: none; }
+#boostBtn {
+  position: absolute;
+  right: 26px;
+  bottom: 54px;
+  width: 92px;
+  height: 92px;
   padding: 0;
+  border-radius: 50%;
+  font-size: 14px;
+  font-weight: 900;
+  pointer-events: auto;
   touch-action: none;
+  background: rgba(255, 92, 168, 0.3);
+  border: 2px solid #ff5ca8;
   -webkit-tap-highlight-color: transparent;
 }
-#touchpad .pad.active { background: var(--accent); color: #08140c; }
-#touchpad .pad[data-dir="up"] { grid-column: 2; grid-row: 1; }
-#touchpad .pad[data-dir="left"] { grid-column: 1; grid-row: 2; }
-#touchpad .pad[data-dir="right"] { grid-column: 3; grid-row: 2; }
-#touchpad .pad[data-dir="down"] { grid-column: 2; grid-row: 3; }
-#boostBtn {
-  grid-column: 2;
-  grid-row: 2;
-  border-radius: 50%;
-  font-size: 11px;
-  font-weight: 900;
-  background: rgba(255, 92, 168, 0.3);
-  border-color: #ff5ca8;
-}
-#boostBtn.active { background: #ff5ca8; color: #1a0610; }
+#boostBtn.active { background: #ff5ca8; color: #1a0610; transform: scale(0.95); }
 
 @media (max-width: 720px) {
   .stat { padding: 4px 8px; min-width: 52px; }
   .stat b { font-size: 16px; }
-  .stat:nth-child(4) { display: none; }
+  .stat:nth-child(3), .stat:nth-child(4) { display: none; }
   #timer { top: 64px; font-size: 24px; }
-  #board { top: auto; bottom: 230px; right: 10px; min-width: 130px; font-size: 12px; padding: 6px 8px; }
-  #board li { font-size: 12px; }
-  #board li .nm { max-width: 70px; }
+  /* compact leaderboard chip: leader + you; tap to expand */
+  #board {
+    top: 12px;
+    right: 10px;
+    min-width: 0;
+    max-width: 44vw;
+    padding: 4px 8px;
+    background: rgba(14, 18, 26, 0.55);
+    border-radius: 10px;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  #board li { display: none; font-size: 12px; padding: 1px 0; }
+  #board li.crown, #board li.me { display: flex; }
+  #board li .nm { max-width: 80px; }
+  #board.open { background: var(--panel); padding: 6px 10px; }
+  #board.open li { display: flex; font-size: 13px; padding: 2px 0; }
   #feed { bottom: auto; top: 100px; left: 10px; }
 }
 
