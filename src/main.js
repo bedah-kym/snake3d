@@ -612,10 +612,11 @@ let feedSeq = 0;
 let lastFeedSeen = 0;
 let lastNetSend = 0;
 let boostHeld = false;
-let bestLen = Number(localStorage.getItem('snakePartyBest') || 0);
+function readStore(k) { try { return localStorage.getItem(k); } catch { return null; } }
+let bestLen = Number(readStore('snakePartyBest') || 0);
 const snakes = new Map();     // id -> snake
 const clock = new THREE.Clock();
-let myName = (localStorage.getItem('snakePartyName') || '').slice(0, 14);
+let myName = (readStore('snakePartyName') || '').slice(0, 14);
 nameInput.value = myName;
 
 function makeSnake(id, name, ci, bot) {
