@@ -49,13 +49,25 @@ const bossPct = document.getElementById('bossPct');
 const nameInput = document.getElementById('nameInput');
 const classSel = document.getElementById('classSel');
 const hostClass = document.getElementById('hostClass');
+const playerHud = document.getElementById('playerHud');
+const phpFill = document.getElementById('phpFill');
+const phpText = document.getElementById('phpText');
+const dashFill = document.getElementById('dashFill');
+const respawnEl = document.getElementById('respawn');
+const bannerEl = document.getElementById('banner');
+const bossPhaseEl = document.getElementById('bossPhase');
+const dashBtn = document.getElementById('dashBtn');
+const menuClass = document.getElementById('menuClass');
+const menuClassWrap = document.getElementById('menuClassWrap');
+const howto = document.getElementById('howto');
+const IS_TOUCH = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
 // --- Classes (unique hunters) ---
 const CLASSES = {
-  runner: { name: 'Runner', color: 0x4dd0ff, hp: 75, speed: 10.5, dps: 26, blurb: 'Fast striker' },
-  warden: { name: 'Warden', color: 0xffb347, hp: 160, speed: 6.6, dps: 30, blurb: 'Tanky bruiser' },
-  mender: { name: 'Mender', color: 0x4dff9d, hp: 100, speed: 7.6, dps: 18, blurb: 'Heals allies' },
-  trapper: { name: 'Trapper', color: 0xc77dff, hp: 90, speed: 7.4, dps: 30, blurb: 'Slows the beast' }
+  runner: { name: 'Runner', color: 0x4dd0ff, hp: 80, speed: 10.5, dps: 26, armor: 0, dashCd: 1.6, blurb: 'Fast striker, quick dash' },
+  warden: { name: 'Warden', color: 0xffb347, hp: 160, speed: 6.8, dps: 24, armor: 0.4, dashCd: 3.0, blurb: 'Tanky, shrugs off 40% damage' },
+  mender: { name: 'Mender', color: 0x4dff9d, hp: 100, speed: 7.6, dps: 16, armor: 0, dashCd: 2.4, blurb: 'Heals nearby allies' },
+  trapper: { name: 'Trapper', color: 0xc77dff, hp: 90, speed: 7.6, dps: 22, armor: 0, dashCd: 2.4, blurb: 'Hits slow the serpent' }
 };
 
 // --- Profiles (persisted on the server, reclaimable by name) ---
@@ -68,10 +80,66 @@ const peerProfiles = new Map(); // host: peerId -> { name, classId, level, hp, .
 
 // --- Match (PvE) state ---
 const MATCH_TIME = 180;
-const BOSS_BASE_HP = 1400;
-const HUNTER_REGEN = 14;
-const BOSS_DPS = 55;
+const BOSS_BASE_HP = 6000;
+const HUNTER_REGEN = 10;          // hp/s while out of contact
+const REGEN_DELAY = 1.5;          // seconds after last hit before regen starts
+const BITE_DPS = 75;              // touching the head
+const BODY_DPS = 16;              // touching the body
+const TAIL_DPS = 6;               // touching the tail (weak spot)
+const HEAD_ZONE = 2;              // first N segments count as the head
+const TAIL_FRAC = 0.3;            // last 30% of segments are the weak spot
+const TAIL_MULT = 1.8;            // damage multiplier on the tail
+const HEAD_MULT = 0.4;            // damage multiplier on the armoured head
 const BOSS_CONTACT = 1.15;
+const DASH_TIME = 0.26;
+const DASH_MULT = 2.8;
+const TRAP_SLOW = 1.2;            // seconds of slow per trapper hit
+const MENDER_HEAL = 14;           // hp/s to allies within range
+const MENDER_RANGE = 4.5;
+const VENOM_WARN = 1.15;          // telegraph time before a venom blast
+const VENOM_RADIUS = 1.8;
+const VENOM_DMG = 42;
+const PHASES = [
+  { at: 1.0, name: 'Coiled', step: 140, venomEvery: 0 },
+  { at: 0.66, name: 'Enraged', step: 118, venomEvery: 5.5, venomCount: 1 },
+  { at: 0.33, name: 'Frenzied', step: 98, venomEvery: 3.4, venomCount: 2 }
+];
+let bossPhase = 0;
+let bossSlowUntil = 0;
+let nextVenomAt = 0;
+let bossFlash = 0;
+let matchStartTime = 0;
+const venoms = [];                // host: { x, z, t, mesh }
+const pendingDash = new Set();    // host: peerIds that asked to dash
+let bestKill = Number(localStorage.getItem('serpentBestKill') || 0);
+let respawnAt = 0;                // host: when the local hunter comes back
+const AI_ALLIES = 3;
+const AI_DMG_MULT = 0.5;          // AI allies help, but the player should carry the fight
+const dmgTotals = new Map();      // key -> { name, dmg }
+function addDmg(h, dmg) {
+  const key = h.human ? h.peerId : 'bots';
+  let e = dmgTotals.get(key);
+  if (!e) { e = { name: h.human ? (h.peerId === 'host' ? (profile.name || 'You') : (h.profileName || h.peerId)) : 'AI allies', dmg: 0 }; dmgTotals.set(key, e); }
+  e.dmg += dmg;
+}
+function damageReport() {
+  const rows = [...dmgTotals.values()].sort((a, b) => b.dmg - a.dmg);
+  if (!rows.length) return '';
+  return 'Damage — ' + rows.map(r => `${r.name}: ${Math.round(r.dmg)}`).join(' · ');
+}
+let bannerTimer = null;
+function showBanner(text) {
+  if (!bannerEl) return;
+  bannerEl.textContent = text;
+  bannerEl.classList.remove('show');
+  void bannerEl.offsetWidth; // restart the CSS animation
+  bannerEl.classList.add('show');
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => bannerEl.classList.remove('show'), 2400);
+}
+function updateBestLabel() {
+  bestEl.textContent = 'Best: ' + (bestKill ? fmtTime(bestKill) : '—');
+}
 let bossHp = BOSS_BASE_HP;
 let bossMaxHp = BOSS_BASE_HP;
 let timeLeft = MATCH_TIME;
@@ -368,7 +436,16 @@ const headMap = makeScaleTexture('#3ec46b', '#6bff9d');
 const headBump = makeScaleTexture('#000000', '#aaaaaa', true);
 
 const headMat = new THREE.MeshStandardMaterial({ map: headMap, bumpMap: headBump, bumpScale: 0.05, roughness: 0.35, metalness: 0.15, emissive: '#0e5a24', emissiveIntensity: 0.4 });
-const bodyMat = new THREE.MeshStandardMaterial({ map: bodyMap, bumpMap: bodyBump, bumpScale: 0.04, roughness: 0.5, metalness: 0.1 });
+const bodyMat = new THREE.MeshStandardMaterial({ map: bodyMap, bumpMap: bodyBump, bumpScale: 0.04, roughness: 0.5, metalness: 0.1, emissive: '#ff2a1a', emissiveIntensity: 0 });
+// The tail is the serpent's weak spot: give it a warm glow so players learn to flank.
+const tailMat = new THREE.MeshStandardMaterial({ map: bodyMap, bumpMap: bodyBump, bumpScale: 0.04, roughness: 0.4, metalness: 0.1, color: '#ffe7a0', emissive: '#ffb020', emissiveIntensity: 0.55 });
+function paintSegments() {
+  const ts = tailStart(segments.length);
+  for (let i = 1; i < segments.length; i++) {
+    const m = i >= ts ? tailMat : bodyMat;
+    if (segments[i].material !== m) segments[i].material = m;
+  }
+}
 
 const eyeWhiteGeo = new THREE.SphereGeometry(0.12, 16, 16);
 const pupilGeo = new THREE.SphereGeometry(0.055, 16, 16);
@@ -575,10 +652,36 @@ const PANTS = ['#34495e', '#2c3e50', '#5d4037', '#455a64'];
 const HAIR = ['#3a2a1a', '#1a1a1a', '#5b3a1a'];
 function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
 
-function buildVillager() {
+const hpBarBgMat = new THREE.SpriteMaterial({ color: 0x0a0c10, transparent: true, opacity: 0.75, depthWrite: false });
+function attachHpBar(g) {
+  const bg = new THREE.Sprite(hpBarBgMat);
+  bg.scale.set(0.62, 0.075, 1);
+  bg.position.y = 1.02;
+  const fill = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x4dff88, depthWrite: false }));
+  fill.scale.set(0.6, 0.055, 1);
+  fill.position.y = 1.02;
+  bg.renderOrder = 10; fill.renderOrder = 11;
+  g.add(bg, fill);
+  g.userData.hpBg = bg;
+  g.userData.hpFill = fill;
+}
+// Sprites anchor in screen space, so shift the anchor to keep the bar left-aligned.
+function setHpBar(g, pct, isSelf) {
+  const fill = g.userData.hpFill;
+  if (!fill) return;
+  const p = Math.max(0.01, Math.min(1, pct));
+  fill.scale.x = 0.6 * p;
+  fill.center.set(0.5 / p, 0.5);
+  fill.material.color.set(p > 0.5 ? 0x4dff88 : p > 0.25 ? 0xffd23a : 0xff4d4d);
+  const show = !isSelf || p < 0.999;
+  fill.visible = g.userData.hpBg.visible = show;
+}
+
+function buildVillager(shirtColor) {
   const g = new THREE.Group();
   const skinMat = new THREE.MeshStandardMaterial({ color: pick(SKIN), roughness: 0.6 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: pick(SHIRT), roughness: 0.7 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor ?? pick(SHIRT), roughness: 0.7 });
+  g.userData.shirtMat = shirtMat;
   const pantsMat = new THREE.MeshStandardMaterial({ color: pick(PANTS), roughness: 0.7 });
   const eyeMat = new THREE.MeshBasicMaterial({ color: '#111111' });
 
@@ -597,7 +700,18 @@ function buildVillager() {
   hair.position.y = 0.76;
   g.add(legL, legR, body, armL, armR, head, eyeL, eyeR, hair);
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.parts = { legL, legR, armL, armR };
+  attachHpBar(g);
   return g;
+}
+// Simple walk cycle: swing arms/legs by speed.
+function animateVillager(g, speed, t) {
+  const p = g.userData.parts;
+  if (!p) return;
+  const amp = Math.min(1, speed / 6) * 0.7;
+  const s = Math.sin(t * 12) * amp;
+  p.legL.rotation.x = s; p.legR.rotation.x = -s;
+  p.armL.rotation.x = -s; p.armR.rotation.x = s;
 }
 
 let hunters = [];
@@ -722,7 +836,8 @@ function findPath(sx, sy, tx, ty) {
 }
 
 function createHunter(size, isBoss, radiusMin = 12, radiusMax = 20, classId = null) {
-  const group = buildVillager();
+  const preCid = classId || ['runner', 'warden', 'mender', 'trapper'][Math.floor(Math.random() * 4)];
+  const group = buildVillager(CLASSES[preCid].color);
   const scale = 1.6;
   group.scale.setScalar(scale);
 
@@ -737,7 +852,7 @@ function createHunter(size, isBoss, radiusMin = 12, radiusMax = 20, classId = nu
 
   scene.add(group);
 
-  const cid = classId || ['runner', 'warden', 'mender', 'trapper'][Math.floor(Math.random() * 4)];
+  const cid = preCid;
   const cls = CLASSES[cid];
 
   const vehicle = new Vehicle();
@@ -769,7 +884,10 @@ function createHunter(size, isBoss, radiusMin = 12, radiusMax = 20, classId = nu
     mode: 'patrol', cell: { x: cell.x, y: cell.y },
     nextPathAt: 0, path: [], dead: false,
     slotAngle: Math.random() * Math.PI * 2,
-    classId: cid, maxHp: cls.hp, hp: cls.hp, dps: cls.dps
+    classId: cid, maxHp: cls.hp, hp: cls.hp, dps: cls.dps, armor: cls.armor,
+    dashCd: cls.dashCd, dashReadyAt: 0, dashUntil: 0, dashDir: { x: 0, z: 0 },
+    lastHitAt: -10, dmgDealt: 0, targetSeg: 0.5 + Math.random() * 0.45, retargetAt: 0,
+    name: 'Bot ' + cls.name
   };
   machine.owner = h;
   machine.add('patrol', new ModeState('patrol'));
@@ -789,6 +907,7 @@ function spawnHostPlayer(rMin = 4, rMax = 7) {
   const h = createHunter(6, false, rMin, rMax, profile.classId || 'runner');
   h.human = true;
   h.peerId = 'host';
+  h.name = profile.name || 'You';
   h.wander.active = false;
   h.seek.active = true;
   h.evade.active = false;
@@ -816,6 +935,35 @@ function syncHunters(cx, cy) {
   }
 }
 
+function nearestSegment(px, pz) {
+  let bi = -1, bd = Infinity;
+  for (let i = 0; i < segments.length; i++) {
+    const sp = segments[i].position;
+    const d = Math.hypot(sp.x - px, sp.z - pz);
+    if (d < bd) { bd = d; bi = i; }
+  }
+  return { i: bi, d: bd };
+}
+function tailStart(n = segments.length) { return Math.max(HEAD_ZONE + 1, Math.floor(n * (1 - TAIL_FRAC))); }
+
+function startDash(h, dx, dz) {
+  if (gameTime < h.dashReadyAt || h.dead) return false;
+  const l = Math.hypot(dx, dz);
+  if (l < 0.01) {
+    // no input: dash the way we're facing
+    const v = h.vehicle.velocity;
+    const vl = Math.hypot(v.x, v.z);
+    if (vl < 0.01) { dx = 0; dz = -1; } else { dx = v.x / vl; dz = v.z / vl; }
+  } else { dx /= l; dz /= l; }
+  h.dashDir = { x: dx, z: dz };
+  h.dashUntil = gameTime + DASH_TIME;
+  h.dashReadyAt = gameTime + h.dashCd;
+  spawnBurst(new THREE.Vector3(h.vehicle.position.x, 0.4, h.vehicle.position.z), CLASSES[h.classId].color, 14, 3, 0.35);
+  if (h.peerId === 'host') soundDash();
+  return true;
+}
+function isDashing(h) { return h.dashUntil > gameTime; }
+
 function updateHunters(gdt) {
   const head = segments[0].position;
   const hx = head.x, hz = head.z;
@@ -828,63 +976,77 @@ function updateHunters(gdt) {
   );
   _lastHeadX = hx; _lastHeadZ = hz;
 
-  _headPoint.set(hx, 0, hz);
-  const hidden = isHidden();
   const all = boss ? hunters.concat([boss]) : hunters.slice();
   const vehicles = all.map(h => h.vehicle);
+  const n = segments.length;
+  const ts = tailStart(n);
 
   for (const h of all) {
     if (h.dead) continue;
-    if (h.human) {
-      // Human-controlled hunter: movement comes from the remote player's input.
-      const inp = remoteInputs.get(h.peerId) || { x: 0, z: 0 };
-      h.wander.active = false;
-      h.evade.active = false;
-      h.seek.active = true;
-      const sp = Math.hypot(inp.x, inp.z);
-      if (sp > 0.01) {
-        h.seek.target.set(h.vehicle.position.x + (inp.x / sp) * 3, 0, h.vehicle.position.z + (inp.z / sp) * 3);
-      } else {
-        h.seek.target.set(h.vehicle.position.x, 0, h.vehicle.position.z);
-      }
-      h.vehicle.neighbors = vehicles.filter(v => v !== h.vehicle);
-      continue;
-    }
-    const rec = h.memory.getRecord(headAgent);
-    rec.visible = true;
-    rec.timeLastSensed = gameTime;
-    rec.lastSensedPosition.copy(_headPoint);
-    const targetPoint = _headPoint;
-    const dist = Math.hypot(targetPoint.x - h.vehicle.position.x, targetPoint.z - h.vehicle.position.z);
-
-    // PvE: hunters always press the attack on the serpent (flank when close).
-    if (!h.machine.in('chase')) h.machine.changeTo('chase');
-    h.machine.update();
-    const mode = h.mode;
-
+    const cls = CLASSES[h.classId] || CLASSES.runner;
     h.wander.active = false;
-    h.seek.active = true;
     h.evade.active = false;
+    h.seek.active = true;
+    const px = h.vehicle.position.x, pz = h.vehicle.position.z;
 
-    if (mode === 'chase') {
-      let gx = targetPoint.x, gz = targetPoint.z;
-      if (dist < 12) {
+    if (h.human) {
+      // Human-controlled hunter: movement comes from the player's input.
+      const inp = remoteInputs.get(h.peerId) || { x: 0, z: 0 };
+      if (pendingDash.has(h.peerId)) { pendingDash.delete(h.peerId); startDash(h, inp.x, inp.z); }
+      const sp = Math.hypot(inp.x, inp.z);
+      if (isDashing(h)) {
+        h.seek.target.set(px + h.dashDir.x * 6, 0, pz + h.dashDir.z * 6);
+      } else if (sp > 0.01) {
+        h.seek.target.set(px + (inp.x / sp) * 3, 0, pz + (inp.z / sp) * 3);
+      } else {
+        h.seek.target.set(px, 0, pz);
+      }
+    } else if (phase === 'playing') {
+      // AI: go for the weak tail, dodge away from the head and from venom.
+      const headDist = Math.hypot(hx - px, hz - pz);
+      let threat = null;
+      if (headDist < 2.6) threat = { x: hx, z: hz };
+      for (const v of venoms) {
+        if (Math.hypot(v.x - px, v.z - pz) < VENOM_RADIUS + 0.4) { threat = { x: v.x, z: v.z }; break; }
+      }
+      if (threat && gameTime >= h.dashReadyAt && Math.random() < 0.6) {
+        startDash(h, px - threat.x, pz - threat.z);
+      }
+      if (gameTime >= h.retargetAt) {
+        h.targetSeg = 0.45 + Math.random() * 0.55;
+        h.retargetAt = gameTime + 3 + Math.random() * 3;
+      }
+      const ti = Math.min(n - 1, Math.max(ts - 2, Math.floor(h.targetSeg * (n - 1))));
+      const tp = segments[ti].position;
+      let gx = tp.x, gz = tp.z;
+      if (isDashing(h)) {
+        gx = px + h.dashDir.x * 6; gz = pz + h.dashDir.z * 6;
+        h.seek.target.set(gx, 0, gz);
+      } else if (threat) {
+        const dx = px - threat.x, dz = pz - threat.z, l = Math.hypot(dx, dz) || 1;
+        h.seek.target.set(px + dx / l * 4, 0, pz + dz / l * 4);
+      } else {
         const ang = h.slotAngle + gameTime * 0.35;
-        gx = targetPoint.x + Math.cos(ang) * 1.6;
-        gz = targetPoint.z + Math.sin(ang) * 1.6;
+        gx += Math.cos(ang) * 0.7; gz += Math.sin(ang) * 0.7;
+        const dist = Math.hypot(gx - px, gz - pz);
+        if (dist > 3) {
+          if (gameTime >= h.nextPathAt) {
+            h.path = findPath(Math.round(px), Math.round(pz), Math.round(gx), Math.round(gz));
+            h.nextPathAt = gameTime + 0.35;
+          }
+          const wp = h.path.length ? h.path[Math.min(3, h.path.length - 1)] : { x: gx, z: gz };
+          h.seek.target.set(wp.x, 0, wp.z);
+        } else {
+          h.seek.target.set(gx, 0, gz);
+        }
       }
-      const tx = Math.round(gx);
-      const tz = Math.round(gz);
-      if (gameTime >= h.nextPathAt) {
-        h.path = findPath(Math.round(h.vehicle.position.x), Math.round(h.vehicle.position.z), tx, tz);
-        h.nextPathAt = gameTime + 0.35;
-      }
-      let wp;
-      if (h.path.length) wp = h.path[Math.min(3, h.path.length - 1)];
-      else wp = { x: tx, z: tz };
-      h.seek.target.set(wp.x, 0, wp.z);
+    } else {
+      h.seek.target.set(px, 0, pz); // idle in lobby
     }
 
+    const dashing = isDashing(h);
+    h.vehicle.maxSpeed = cls.speed * (dashing ? DASH_MULT : 1);
+    h.vehicle.maxForce = dashing ? 120 : 22;
     h.vehicle.neighbors = vehicles.filter(v => v !== h.vehicle);
   }
 
@@ -897,6 +1059,8 @@ function updateHunters(gdt) {
     const sp = v.getSpeed();
     if (sp > 0.05) h.group.rotation.y = Math.atan2(v.velocity.x, v.velocity.z);
     h.group.position.y = Math.abs(Math.sin(gameTime * 8 + v.position.x)) * 0.05;
+    animateVillager(h.group, sp, gameTime + v.position.x);
+    setHpBar(h.group, h.hp / h.maxHp, h === hostHunter);
 
     h.cell.x = Math.round(v.position.x);
     h.cell.y = Math.round(v.position.z);
@@ -1130,6 +1294,15 @@ const soundPowerup = () => {
 };
 const soundDeath = () => blip({ freq: 320, endFreq: 55, dur: 0.7, type: 'sawtooth', vol: 0.2 });
 const soundHide = () => blip({ freq: 200, endFreq: 120, dur: 0.25, type: 'sine', vol: 0.1 });
+const soundDash = () => blip({ freq: 300, endFreq: 900, dur: 0.14, type: 'triangle', vol: 0.09 });
+const soundHurt = () => blip({ freq: 220, endFreq: 110, dur: 0.12, type: 'square', vol: 0.08 });
+const soundVenom = () => blip({ freq: 140, endFreq: 50, dur: 0.35, type: 'sawtooth', vol: 0.12 });
+const soundRoar = () => {
+  blip({ freq: 90, endFreq: 45, dur: 0.9, type: 'sawtooth', vol: 0.22 });
+  blip({ freq: 135, endFreq: 60, dur: 0.8, type: 'square', vol: 0.08, delay: 0.05 });
+};
+const soundWin = () => [523, 659, 784, 1046].forEach((f, i) => blip({ freq: f, dur: 0.22, type: 'triangle', vol: 0.13, delay: i * 0.12 }));
+let lastHurtSound = 0;
 
 // --- Game state ---
 let snake = [];
@@ -1153,11 +1326,14 @@ let hideCdUntil = 0;
 const effects = { speed: 0, shield: 0, frenzy: 0 };
 const clock = new THREE.Clock();
 
-bestEl.textContent = 'Best: ' + best;
+updateBestLabel();
 
 function isActive(name) { return effects[name] > gameTime; }
 function isHidden() { return hideUntil > gameTime; }
-function currentStepMs() { return STEP_MS / (isActive('speed') ? 2 : 1); }
+function currentStepMs() {
+  const base = phase === 'playing' ? PHASES[bossPhase].step : STEP_MS;
+  return base * (bossSlowUntil > gameTime ? 1.55 : 1);
+}
 function scoreMult() { return isActive('frenzy') ? 2 : 1; }
 function addShake(amount) { shake = Math.max(shake, amount); }
 
@@ -1269,6 +1445,16 @@ function step() {
       bossMaxHp += 6;
       spawnBurst(headWorld, 0xff5c3a, 18, 4, 0.5);
       soundEat();
+    } else if (phase === 'playing' && !outcome) {
+      // Poison fruit sickens the serpent: lure it over them!
+      const dmg = bossMaxHp * 0.04;
+      bossHp -= dmg;
+      bossFlash = 1;
+      bossSlowUntil = Math.max(bossSlowUntil, gameTime + 1.5);
+      spawnBurst(headWorld, 0xb04dff, 50, 6, 0.8);
+      soundPoison();
+      addShake(0.2);
+      if (bossHp <= 0) { bossHp = 0; endGame(true); }
     }
     removeFruit(fk);
   }
@@ -1283,35 +1469,126 @@ function step() {
 }
 
 // Melee combat between hunters and the serpent.
+// Head = bite (hurts a lot, barely damaged); body = trade blows; tail = weak spot.
+function damageHunter(h, amount) {
+  if (isDashing(h)) return; // dash grants i-frames
+  h.hp -= amount * (1 - (h.armor || 0));
+  h.lastHitAt = gameTime;
+  if (h === hostHunter && gameTime - lastHurtSound > 0.35) { lastHurtSound = gameTime; soundHurt(); addShake(0.08); }
+  if (h.hp <= 0) downHunter(h);
+}
+
 function resolveCombat(gdt) {
   if (phase !== 'playing' || outcome) return;
-  for (const h of hunters) {
+  const n = segments.length;
+  const ts = tailStart(n);
+  for (const h of hunters.slice()) {
     if (h.dead) continue;
-    let near = Infinity;
-    for (let i = 0; i < segments.length; i++) {
-      const s = segments[i].position;
-      const d = Math.hypot(s.x - h.vehicle.position.x, s.z - h.vehicle.position.z);
-      if (d < near) near = d;
-    }
-    if (near < BOSS_CONTACT) {
-      bossHp -= (h.dps || 26) * gdt;
-      h.hp -= BOSS_DPS * gdt;
-      spawnBurst(new THREE.Vector3(h.vehicle.position.x, 0.9, h.vehicle.position.z), 0xff5533, 1, 3, 0.25);
-      if (h.hp <= 0) { downHunter(h); continue; }
-    } else {
+    const px = h.vehicle.position.x, pz = h.vehicle.position.z;
+    const { i, d } = nearestSegment(px, pz);
+    if (d < BOSS_CONTACT) {
+      const zone = i < HEAD_ZONE ? 'head' : i >= ts ? 'tail' : 'body';
+      const mult = zone === 'head' ? HEAD_MULT : zone === 'tail' ? TAIL_MULT : 1;
+      const dmg = (h.dps || 20) * mult * (h.human ? 1 : AI_DMG_MULT) * gdt;
+      bossHp -= dmg;
+      addDmg(h, dmg);
+      bossFlash = Math.max(bossFlash, zone === 'tail' ? 0.6 : 0.35);
+      if (h.classId === 'trapper') bossSlowUntil = Math.max(bossSlowUntil, gameTime + TRAP_SLOW);
+      if (Math.random() < 0.35) {
+        spawnBurst(new THREE.Vector3(px, 0.9, pz), zone === 'tail' ? 0xffd23a : zone === 'head' ? 0x9aa2b1 : 0xff5533, 1, 3, 0.25);
+      }
+      damageHunter(h, (zone === 'head' ? BITE_DPS : zone === 'tail' ? TAIL_DPS : BODY_DPS) * gdt);
+      if (h.dead) continue;
+    } else if (gameTime - h.lastHitAt > REGEN_DELAY) {
       h.hp = Math.min(h.maxHp, h.hp + HUNTER_REGEN * gdt);
     }
     // Mender heals nearby allies
     if (h.classId === 'mender') {
       for (const o of hunters) {
-        if (o === h || o.dead) continue;
-        if (Math.hypot(o.vehicle.position.x - h.vehicle.position.x, o.vehicle.position.z - h.vehicle.position.z) < 4) {
-          o.hp = Math.min(o.maxHp, o.hp + 10 * gdt);
+        if (o === h || o.dead || o.hp >= o.maxHp) continue;
+        if (Math.hypot(o.vehicle.position.x - px, o.vehicle.position.z - pz) < MENDER_RANGE) {
+          o.hp = Math.min(o.maxHp, o.hp + MENDER_HEAL * gdt);
+          if (Math.random() < 0.08) spawnBurst(new THREE.Vector3(o.vehicle.position.x, 1.1, o.vehicle.position.z), 0x4dff9d, 2, 1.5, 0.5);
         }
       }
     }
   }
   if (bossHp <= 0) { bossHp = 0; endGame(true); }
+}
+
+// Boss phases: faster + venom attacks as health drops.
+function updateBossPhase() {
+  if (phase !== 'playing' || outcome) return;
+  const pct = bossHp / bossMaxHp;
+  let p = 0;
+  for (let i = 0; i < PHASES.length; i++) if (pct <= PHASES[i].at) p = i;
+  if (p > bossPhase) {
+    bossPhase = p;
+    nextVenomAt = gameTime + 1.5;
+    showBanner('The Serpent is ' + PHASES[p].name + '!');
+    soundRoar();
+    addShake(0.5);
+    fovPunch = 6;
+    spawnBurst(new THREE.Vector3(segments[0].position.x, 1, segments[0].position.z), 0xff3b3b, 90, 8, 1);
+  }
+  const ph = PHASES[bossPhase];
+  if (ph.venomEvery && gameTime >= nextVenomAt) {
+    nextVenomAt = gameTime + ph.venomEvery;
+    const alive = hunters.filter(h => !h.dead);
+    for (let k = 0; k < ph.venomCount && alive.length; k++) {
+      const t = alive.splice(Math.floor(Math.random() * alive.length), 1)[0];
+      // lead the target a little so standing still isn't the only answer
+      const v = t.vehicle.velocity;
+      spawnVenom(t.vehicle.position.x + v.x * 0.35, t.vehicle.position.z + v.z * 0.35);
+    }
+  }
+}
+
+const venomRingGeo = new THREE.RingGeometry(0.9, 1, 40);
+const venomDiscGeo = new THREE.CircleGeometry(1, 40);
+function makeVenomMesh() {
+  const g = new THREE.Group();
+  const ring = new THREE.Mesh(venomRingGeo, new THREE.MeshBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.9, depthWrite: false }));
+  const disc = new THREE.Mesh(venomDiscGeo, new THREE.MeshBasicMaterial({ color: 0x7dff3b, transparent: true, opacity: 0.35, depthWrite: false }));
+  ring.rotation.x = disc.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.04; disc.position.y = 0.03;
+  g.add(ring, disc);
+  g.userData.disc = disc;
+  g.userData.ring = ring;
+  scene.add(g);
+  return g;
+}
+function setVenomVisual(mesh, x, z, prog) {
+  mesh.position.set(x, 0, z);
+  mesh.scale.setScalar(VENOM_RADIUS);
+  mesh.userData.disc.scale.setScalar(Math.max(0.01, prog));
+  mesh.userData.ring.material.opacity = 0.5 + 0.5 * Math.abs(Math.sin(prog * 14));
+}
+function spawnVenom(x, z) {
+  venoms.push({ x, z, t: 0, mesh: makeVenomMesh() });
+}
+function clearVenoms() {
+  for (const v of venoms) scene.remove(v.mesh);
+  venoms.length = 0;
+}
+function updateVenoms(gdt) {
+  for (let i = venoms.length - 1; i >= 0; i--) {
+    const v = venoms[i];
+    v.t += gdt;
+    const prog = v.t / VENOM_WARN;
+    setVenomVisual(v.mesh, v.x, v.z, Math.min(1, prog));
+    if (prog >= 1) {
+      for (const h of hunters.slice()) {
+        if (h.dead) continue;
+        if (Math.hypot(h.vehicle.position.x - v.x, h.vehicle.position.z - v.z) < VENOM_RADIUS) damageHunter(h, VENOM_DMG);
+      }
+      spawnBurst(new THREE.Vector3(v.x, 0.3, v.z), 0x7dff3b, 50, 6, 0.7);
+      soundVenom();
+      addShake(0.12);
+      scene.remove(v.mesh);
+      venoms.splice(i, 1);
+    }
+  }
 }
 
 function downHunter(h) {
@@ -1322,16 +1599,18 @@ function downHunter(h) {
   const idx = hunters.indexOf(h);
   if (idx >= 0) hunters.splice(idx, 1);
   if (h.human) {
-    if (h.peerId === 'host') hostHunter = null;
+    if (h.peerId === 'host') { hostHunter = null; respawnAt = gameTime + 3; soundDeath(); }
     else humanHunters.delete(h.peerId);
     const pid = h.peerId;
     setTimeout(() => {
       if (phase !== 'playing') return;
-      if (pid === 'host') spawnHostPlayer(10, 16);
+      if (pid === 'host') { if (!hostHunter) spawnHostPlayer(10, 16); }
       else if (mode === 'host' && activePeers.has(pid) && !humanHunters.has(pid)) createHumanHunter(pid);
     }, 3000);
   } else {
-    setTimeout(() => { if (phase === 'playing') hunters.push(createHunter(6, false, 10, 18)); }, 4000);
+    setTimeout(() => {
+      if (phase === 'playing' && hunters.filter(x => !x.human).length < AI_ALLIES) hunters.push(createHunter(6, false, 10, 18));
+    }, 4000);
   }
 }
 
@@ -1343,13 +1622,25 @@ function endGame(win) {
   timeScale = 0.4;
   const title = win ? 'The Serpent is Slain!' : 'The Serpent Prevailed';
   const xp = win ? 120 : 40;
+  const took = MATCH_TIME - timeLeft;
+  let record = '';
+  if (win && (!bestKill || took < bestKill)) {
+    bestKill = took;
+    try { localStorage.setItem('serpentBestKill', String(took)); } catch { /* ignore */ }
+    record = ' New best time!';
+    updateBestLabel();
+  }
+  if (win) soundWin(); else soundDeath();
   overlayTitle.textContent = title;
-  overlayText.textContent = win
-    ? `Victory! Your party felled the serpent in Chapter ${chapter}. +${xp} XP.`
-    : `The serpent endured. +${xp} XP for the attempt. Chapter ${chapter} awaits.`;
+  overlayText.textContent = (win
+    ? `Victory in ${fmtTime(took)}! Chapter ${chapter} cleared. +${xp} XP.${record}`
+    : `The serpent endured with ${Math.round(bossHp / bossMaxHp * 100)}% health. +${xp} XP. Chapter ${chapter} awaits.`)
+    + '\n' + damageReport();
+  clearVenoms();
   lobbyEl.style.display = 'none';
   rolePicker.style.display = 'none';
   startBtn.textContent = mode === 'host' ? 'Back to Lobby' : 'Play Again';
+  setMenuExtras(false);
   startBtn.style.display = '';
   overlay.classList.remove('hidden');
   awardXp(xp, win);
@@ -1376,6 +1667,7 @@ function gameOver() {
   lobbyEl.style.display = 'none';
   rolePicker.style.display = 'none';
   startBtn.textContent = mode === 'host' ? 'Back to Lobby' : 'Play Again';
+  setMenuExtras(false);
   startBtn.style.display = '';
   overlay.classList.remove('hidden');
   if (mode === 'host') sendHostState();
@@ -1425,6 +1717,8 @@ function tick() {
 
     updateHunters(gdt);
     resolveCombat(gdt);
+    updateBossPhase();
+    updateVenoms(gdt);
 
     // match timer
     if (phase === 'playing' && !outcome) {
@@ -1444,11 +1738,6 @@ function tick() {
     }
   }
 
-  const tk = snake[0].x + ',' + snake[0].y;
-  if (tk !== lastTerrainKey) {
-    lastTerrainKey = tk;
-    syncTerrain(snake[0].x, snake[0].y);
-  }
 
   const t = running ? Math.min(acc / currentStepMs(), 1) : 1;
   for (let i = 0; i < segments.length; i++) {
@@ -1461,10 +1750,10 @@ function tick() {
     );
   }
   segments[0].rotation.y = Math.atan2(dir.x, dir.y);
-
-  const hiding = isHidden();
-  segments.forEach(s => { s.material.transparent = hiding; s.material.opacity = hiding ? 0.35 : 1; });
-  if (hiding) segments.forEach(s => s.position.y -= 0.35);
+  paintSegments();
+  bossFlash = Math.max(0, bossFlash - dt * 4);
+  bodyMat.emissiveIntensity = bossFlash * 0.9;
+  tailMat.emissiveIntensity = 0.55 + bossFlash * 1.2 + Math.sin(now * 5) * 0.12;
 
   for (const [, f] of fruits) {
     f.mesh.rotation.y += dt * 1.5;
@@ -1485,6 +1774,12 @@ function tick() {
 
   // Camera follows the local hunter (PvE); fall back to the serpent.
   const focus = (hostHunter && !hostHunter.dead) ? hostHunter.vehicle.position : segments[0].position;
+  // Terrain follows the camera focus (not the serpent) so you never walk off the world.
+  const tk = Math.round(focus.x) + ',' + Math.round(focus.z);
+  if (tk !== lastTerrainKey) {
+    lastTerrainKey = tk;
+    syncTerrain(Math.round(focus.x), Math.round(focus.z));
+  }
   sun.position.set(focus.x + 15, 25, focus.z + 12);
   sun.target.position.set(focus.x, 0, focus.z);
   sun.target.updateMatrixWorld();
@@ -1505,9 +1800,18 @@ function tick() {
 
   updateWeather(dt, now);
   updateBossHud();
-  statusEl.textContent = phase === 'lobby'
+  updateSerpentArrow(phase === 'playing');
+  statusEl.textContent = paused ? 'PAUSED' : phase === 'lobby'
     ? 'LOBBY — Chapter ' + chapter
-    : (hostHunter ? (CLASSES[hostHunter.classId]?.name || '') : '');
+    : (CLASSES[profile.classId]?.name || '');
+  const mine = dmgTotals.get('host');
+  scoreEl.textContent = 'Dmg: ' + Math.round(mine ? mine.dmg : 0);
+  updatePlayerHud(
+    hostHunter && !hostHunter.dead ? hostHunter.hp / hostHunter.maxHp : 0,
+    hostHunter ? Math.max(0, Math.min(1, 1 - (hostHunter.dashReadyAt - gameTime) / hostHunter.dashCd)) : 0,
+    !hostHunter && (phase === 'playing') ? Math.max(0, respawnAt - gameTime) : -1,
+    phase === 'playing' || phase === 'lobby'
+  );
 
   composer.render();
 }
@@ -1549,7 +1853,29 @@ function updateBossHud() {
   const pct = bossMaxHp > 0 ? Math.max(0, bossHp / bossMaxHp) : 0;
   bossFill.style.width = (pct * 100).toFixed(1) + '%';
   timerEl.textContent = fmtTime(timeLeft);
+  timerEl.classList.toggle('urgent', timeLeft < 30);
   bossPct.textContent = Math.round(pct * 100) + '%';
+  if (bossPhaseEl) {
+    bossPhaseEl.textContent = 'The Coiled Serpent' + (bossPhase > 0 ? ' — ' + PHASES[bossPhase].name : '');
+    bossHud.dataset.phase = String(bossPhase);
+  }
+}
+
+function updatePlayerHud(hpPct, dashPct, respawnIn, show) {
+  if (!playerHud) return;
+  playerHud.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  phpFill.style.width = (Math.max(0, hpPct) * 100).toFixed(1) + '%';
+  phpFill.style.background = hpPct > 0.5 ? '#4dff88' : hpPct > 0.25 ? '#ffd23a' : '#ff4d4d';
+  phpText.textContent = 'HP ' + Math.round(hpPct * 100) + '%';
+  dashFill.style.width = (dashPct * 100).toFixed(1) + '%';
+  dashFill.classList.toggle('ready', dashPct >= 1);
+  if (respawnIn >= 0) {
+    respawnEl.style.display = 'block';
+    respawnEl.textContent = 'Downed — back in ' + Math.ceil(respawnIn) + '…';
+  } else {
+    respawnEl.style.display = 'none';
+  }
 }
 
 function awardXp(xp, win) {
@@ -1573,6 +1899,9 @@ function sendHostState() {
     bossMaxHp,
     timeLeft,
     outcome,
+    bossPhase,
+    report: outcome ? damageReport() : '',
+    venoms: venoms.map(v => [Math.round(v.x * 100) / 100, Math.round(v.z * 100) / 100, Math.round(Math.min(1, v.t / VENOM_WARN) * 100) / 100]),
     score,
     players: [...activePeers],
     dir: [dir.x, dir.y],
@@ -1584,7 +1913,9 @@ function sendHostState() {
       h.size, h.isBoss ? 1 : 0,
       h.human ? h.peerId : null,
       Math.round((h.hp / h.maxHp) * 100),
-      h.classId || 'runner'
+      h.classId || 'runner',
+      Math.round(Math.max(0, Math.min(1, 1 - (h.dashReadyAt - gameTime) / h.dashCd)) * 100),
+      Math.round(Math.max(0, (dmgTotals.get(h.peerId)?.dmg) || 0))
     ])
   };
   net.send({ t: 'state', state });
@@ -1615,9 +1946,14 @@ function removeHumanHunter(peerId) {
   if (i >= 0) hunters.splice(i, 1);
 }
 
+function setMenuExtras(on) {
+  howto.style.display = on ? '' : 'none';
+  menuClassWrap.style.display = on ? '' : 'none';
+}
 function showOverlay(title, text, showLobby, showStart) {
   overlayTitle.textContent = title;
   if (text !== undefined) overlayText.textContent = text;
+  setMenuExtras(false);
   lobbyEl.style.display = showLobby ? 'flex' : 'none';
   rolePicker.style.display = 'none';
   startBtn.style.display = showStart ? '' : 'none';
@@ -1654,6 +1990,7 @@ qrClose.addEventListener('click', () => { qrPanel.style.display = 'none'; });
 function showRolePicker() {
   overlayTitle.textContent = 'Room ' + roomCode;
   overlayText.textContent = 'Name yourself, pick a class, then join the hunt';
+  setMenuExtras(false);
   lobbyEl.style.display = 'none';
   startBtn.style.display = 'none';
   rolePicker.style.display = 'flex';
@@ -1721,7 +2058,7 @@ function startLocal() {
   ensureAudio();
   mode = 'local';
   hostPanel.style.display = 'none';
-  touchpad.style.display = 'none';
+  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
   viewToggle.style.display = 'none';
   roomLine.textContent = '';
   enterLobby(false);
@@ -1731,6 +2068,7 @@ function startLocal() {
 function startHost() {
   ensureAudio();
   mode = 'host';
+  touchpad.style.display = IS_TOUCH ? 'grid' : 'none';
   phase = 'lobby';
   running = false;
   roomLine.textContent = 'Connecting…';
@@ -1758,6 +2096,11 @@ function enterLobby(showHostUI = true) {
   bossMaxHp = BOSS_BASE_HP;
   bossHp = bossMaxHp;
   timeLeft = MATCH_TIME;
+  bossPhase = 0;
+  bossSlowUntil = 0;
+  respawnAt = 0;
+  clearVenoms();
+  pendingDash.clear();
   setupBossSnake(8);
   hunters.forEach(h => scene.remove(h.group));
   hunters = [];
@@ -1793,11 +2136,22 @@ function beginMatch(fromHost = true) {
   paused = false;
   acc = 0;
   outcome = null;
-  bossMaxHp = BOSS_BASE_HP + (chapter - 1) * 350;
+  // Scale the serpent with chapter and party size so co-op stays a challenge.
+  const humans = humanHunters.size;
+  bossMaxHp = Math.round(BOSS_BASE_HP * (1 + (chapter - 1) * 0.15) * (1 + Math.max(0, humans - 1) * 0.45));
   bossHp = bossMaxHp;
   timeLeft = MATCH_TIME;
+  bossPhase = 0;
+  bossSlowUntil = 0;
+  nextVenomAt = 0;
+  matchStartTime = gameTime;
+  dmgTotals.clear();
+  clearVenoms();
   setupBossSnake(16 + (chapter - 1) * 4);
-  while (hunters.filter(h => !h.human).length < 3) hunters.push(createHunter(6, false, 10, 18));
+  rebuildMeshes();
+  while (hunters.filter(h => !h.human).length < AI_ALLIES) hunters.push(createHunter(6, false, 10, 18));
+  for (const h of hunters) { h.hp = h.maxHp; h.dashReadyAt = 0; }
+  showBanner('Chapter ' + chapter + ' — Hunt the Serpent!');
   syncFruit(0, 0);
   hostPanel.style.display = 'none';
   bossHud.style.display = 'block';
@@ -1818,6 +2172,7 @@ function startJoin(joinCode) {
   if (!code) return;
   mode = 'client';
   clientRole = null;
+  restartBtn.style.display = 'none'; // only the host can restart
   hostPanel.style.display = 'none';
   viewToggle.style.display = 'none';
   touchpad.style.display = 'none';
@@ -1855,8 +2210,8 @@ net.on('joined', m => {
   roomCode = m.room;
   reconnecting = false;
   if (clientRole) {
-    // reconnect: silently re-send the chosen role
-    net.send({ t: 'role', role: clientRole });
+    // reconnect: silently re-send the chosen role (with name/class so the profile is kept)
+    net.send({ t: 'role', role: clientRole, name: profile.name, classId: profile.classId });
     touchpad.style.display = clientRole === 'hunter' ? 'grid' : 'none';
     viewToggle.style.display = clientRole === 'hunter' ? 'block' : 'none';
     overlay.classList.add('hidden');
@@ -1899,7 +2254,9 @@ net.on('profile', m => {
   try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
 });
 net.on('input', m => {
-  if (mode === 'host') remoteInputs.set(m.id, m.dir || { x: 0, z: 0 });
+  if (mode !== 'host') return;
+  remoteInputs.set(m.id, m.dir || { x: 0, z: 0 });
+  if (m.dash) pendingDash.add(m.id);
 });
 net.on('state', m => { if (mode === 'client') applyClientState(m.state); });
 net.on('host-left', () => {
@@ -1932,8 +2289,15 @@ function applyClientState(st) {
   if (!st) return;
   clientPhase = st.phase || 'playing';
   if (typeof st.bossHp === 'number') { bossHp = st.bossHp; bossMaxHp = st.bossMaxHp; timeLeft = st.timeLeft; outcome = st.outcome; chapter = st.chapter || 1; }
+  const newPhase = st.bossPhase || 0;
+  if (newPhase > bossPhase && clientPhase === 'playing') {
+    showBanner('The Serpent is ' + PHASES[newPhase].name + '!');
+    soundRoar();
+    clientShake = 0.5;
+  }
+  bossPhase = newPhase;
   updateBossHud();
-  scoreEl.textContent = 'Score: ' + (st.score ?? 0);
+  applyClientVenoms(st.venoms);
   if (playersEl && st.players) playersEl.textContent = 'Players: ' + st.players.length;
   applyClientSnake(st.segs, st.dir);
   applyClientFruits(st.fruits);
@@ -1943,9 +2307,9 @@ function applyClientState(st) {
     overlay.classList.add('hidden');
     statusEl.textContent = 'LOBBY — waiting for host to start';
   } else if (st.outcome === 'win') {
-    if (overlay.classList.contains('hidden')) showOverlay('The Serpent is Slain!', 'Victory! Your party prevailed.', false, false);
+    if (overlay.classList.contains('hidden')) { soundWin(); showOverlay('The Serpent is Slain!', 'Victory! Your party prevailed.\n' + (st.report || ''), false, false); }
   } else if (st.outcome === 'lose') {
-    if (overlay.classList.contains('hidden')) showOverlay('The Serpent Prevailed', 'Time ran out — back to the lobby.', false, false);
+    if (overlay.classList.contains('hidden')) showOverlay('The Serpent Prevailed', 'Time ran out — waiting for the host.\n' + (st.report || ''), false, false);
   } else {
     overlay.classList.add('hidden');
     statusEl.textContent = clientRole === 'spectator' ? 'SPECTATOR' : 'HUNTER';
@@ -1983,6 +2347,10 @@ function applyClientFruits(list) {
   for (const key of [...fruits.keys()]) if (!want.has(key)) removeFruit(key);
 }
 
+let clientSelf = null;        // client: latest snapshot of own hunter
+let clientWasAlive = false;
+let clientDeadSince = 0;
+let clientShake = 0;
 function applyClientHunters(list) {
   if (!list) return;
   const oldLen = clientHunterMeshes.length;
@@ -1993,15 +2361,43 @@ function applyClientHunters(list) {
   }
   while (clientHunterMeshes.length > list.length) scene.remove(clientHunterMeshes.pop());
   clientSelfIndex = -1;
+  const prevSelf = clientSelf;
+  clientSelf = null;
   for (let i = 0; i < list.length; i++) {
-    const [x, z, size, boss, id] = list[i];
+    const [x, z, size, boss, id, hp, cid, dash, dmg] = list[i];
     const g = clientHunterMeshes[i];
     if (i >= oldLen || g.userData.tx === undefined) g.position.set(x, 0, z);
     g.userData.tx = x;
     g.userData.tz = z;
     g.scale.setScalar(boss ? 3 : 1.6);
-    if (id && id === myId) clientSelfIndex = i;
+    const cls = CLASSES[cid] || CLASSES.runner;
+    if (g.userData.shirtMat && g.userData.cid !== cid) { g.userData.shirtMat.color.set(cls.color); g.userData.cid = cid; }
+    const isSelf = !!(id && id === myId);
+    setHpBar(g, (hp ?? 100) / 100, isSelf);
+    if (isSelf) {
+      clientSelfIndex = i;
+      clientSelf = { hp: (hp ?? 100) / 100, dash: (dash ?? 100) / 100, dmg: dmg || 0 };
+      if (prevSelf && clientSelf.hp < prevSelf.hp - 0.02) { clientShake = Math.max(clientShake, 0.1); soundHurt(); }
+    }
   }
+  if (clientRole === 'hunter' && clientPhase === 'playing') {
+    if (clientSelf) clientWasAlive = true;
+    else if (clientWasAlive) { clientWasAlive = false; clientDeadSince = performance.now(); soundDeath(); }
+  }
+  if (clientSelf) scoreEl.textContent = 'Dmg: ' + clientSelf.dmg;
+}
+
+const clientVenomMeshes = [];
+function applyClientVenoms(list) {
+  list = list || [];
+  while (clientVenomMeshes.length < list.length) clientVenomMeshes.push(makeVenomMesh());
+  while (clientVenomMeshes.length > list.length) {
+    const m = clientVenomMeshes.pop();
+    spawnBurst(new THREE.Vector3(m.position.x, 0.3, m.position.z), 0x7dff3b, 40, 6, 0.7);
+    soundVenom();
+    scene.remove(m);
+  }
+  for (let i = 0; i < list.length; i++) setVenomVisual(clientVenomMeshes[i], list[i][0], list[i][1], list[i][2]);
 }
 
 function applyClientPowerup(p) {
@@ -2037,10 +2433,25 @@ function clientTick(dt, now) {
   }
   for (const g of clientHunterMeshes) {
     if (g.userData.tx !== undefined) {
-      g.position.x += (g.userData.tx - g.position.x) * k;
-      g.position.z += (g.userData.tz - g.position.z) * k;
+      const dx = (g.userData.tx - g.position.x), dz = (g.userData.tz - g.position.z);
+      g.position.x += dx * k;
+      g.position.z += dz * k;
+      const sp = Math.hypot(dx, dz) * 14;
+      if (sp > 0.3) g.rotation.y = Math.atan2(dx, dz);
+      animateVillager(g, sp, now + g.position.x);
     }
   }
+  paintSegments();
+  tailMat.emissiveIntensity = 0.55 + Math.sin(now * 5) * 0.12;
+  updateParticles(dt);
+  const showHud = clientRole === 'hunter' && (clientPhase === 'playing' || clientPhase === 'lobby');
+  const dead = !clientSelf && clientPhase === 'playing' && clientDeadSince > 0;
+  updatePlayerHud(
+    clientSelf ? clientSelf.hp : 0,
+    clientSelf ? clientSelf.dash : 0,
+    dead ? Math.max(0, 3 - (performance.now() - clientDeadSince) / 1000) : -1,
+    showHud
+  );
 
   // Follow this client's own hunter if it has one; otherwise watch the snake.
   let focus;
@@ -2085,6 +2496,11 @@ function clientTick(dt, now) {
     camera.lookAt(camTarget);
     if (Math.abs(camera.fov - BASE_FOV) > 0.01) { camera.fov = BASE_FOV; camera.updateProjectionMatrix(); }
   }
+  if (clientShake > 0.001) {
+    camera.position.x += (Math.random() - 0.5) * clientShake;
+    camera.position.y += (Math.random() - 0.5) * clientShake;
+    clientShake *= Math.exp(-dt * 7);
+  }
 
   sun.position.set(focus.x + 15, 25, focus.z + 12);
   sun.target.position.set(focus.x, 0, focus.z);
@@ -2092,7 +2508,29 @@ function clientTick(dt, now) {
   for (const [, f] of fruits) f.mesh.rotation.y += dt * 1.5;
   updateWeather(dt, now);
   updateBossHud();
+  updateSerpentArrow(clientPhase === 'playing');
   composer.render();
+}
+
+// Edge-of-screen pointer toward the serpent's head when it's off camera.
+const serpentArrow = document.getElementById('serpentArrow');
+const _proj = new THREE.Vector3();
+function updateSerpentArrow(active) {
+  if (!serpentArrow) return;
+  if (!active || !segments.length) { serpentArrow.style.display = 'none'; return; }
+  _proj.copy(segments[0].position).project(camera);
+  const behind = _proj.z > 1;
+  let x = _proj.x, y = _proj.y;
+  if (behind) { x = -x; y = -y; }
+  if (!behind && Math.abs(x) < 0.92 && Math.abs(y) < 0.88) { serpentArrow.style.display = 'none'; return; }
+  const ang = Math.atan2(y, x);
+  const m = Math.max(Math.abs(x) / 0.9, Math.abs(y) / 0.7, 1e-3);
+  x /= m; y /= m;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  serpentArrow.style.display = 'block';
+  serpentArrow.style.left = ((x + 1) / 2 * w) + 'px';
+  serpentArrow.style.top = ((1 - y) / 2 * h) + 'px';
+  serpentArrow.style.transform = `translate(-50%, -50%) rotate(${-ang}rad)`;
 }
 
 function onResize() {
@@ -2111,7 +2549,19 @@ const KEYMAP = {
   w: { x: 0, y: -1 }, s: { x: 0, y: 1 }, a: { x: -1, y: 0 }, d: { x: 1, y: 0 }
 };
 
+function requestDash() {
+  if (mode === 'client') {
+    if (clientRole !== 'hunter') return;
+    const v = localInputVec();
+    net.send({ t: 'input', dir: v, dash: true });
+  } else if (hostHunter) {
+    pendingDash.add('host');
+  }
+}
+
 window.addEventListener('keydown', e => {
+  if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+  if (e.code === 'Space' || e.key === 'Shift') { e.preventDefault(); if (!e.repeat) requestDash(); return; }
   if (e.key === 'p' || e.key === 'P') { if (running) paused = !paused; return; }
   if (e.key === 'r' || e.key === 'R') { start(); return; }
   const ck = CLIENT_KEYS[e.key];
@@ -2134,6 +2584,14 @@ window.addEventListener('keyup', e => {
 startBtn.addEventListener('click', start);
 restartBtn.addEventListener('click', start);
 btnLocal.addEventListener('click', startLocal);
+menuClass.value = profile.classId || 'runner';
+menuClass.addEventListener('change', () => {
+  profile.classId = menuClass.value;
+  if (hostClass) hostClass.value = profile.classId;
+  try { localStorage.setItem('serpentProfile', JSON.stringify(profile)); } catch { /* ignore */ }
+});
+dashBtn.addEventListener('pointerdown', e => { e.preventDefault(); requestDash(); dashBtn.classList.add('active'); });
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) dashBtn.addEventListener(ev, () => dashBtn.classList.remove('active'));
 btnHost.addEventListener('click', startHost);
 btnJoin.addEventListener('click', startJoin);
 beginBtn.addEventListener('click', beginMatch);
@@ -2146,7 +2604,10 @@ hostClass.addEventListener('change', () => {
     hostHunter.maxHp = c.hp;
     hostHunter.hp = Math.min(hostHunter.hp, c.hp);
     hostHunter.dps = c.dps;
+    hostHunter.armor = c.armor;
+    hostHunter.dashCd = c.dashCd;
     hostHunter.vehicle.maxSpeed = c.speed;
+    hostHunter.group.userData.shirtMat.color.set(c.color);
   }
 });
 
@@ -2159,3 +2620,18 @@ tick();
 // Scan-to-join: opening ?room=CODE auto-joins that room.
 const roomParam = new URLSearchParams(location.search).get('room');
 if (roomParam) startJoin(roomParam.toUpperCase());
+
+// Debug hook for automated playtests: open with ?debug
+if (new URLSearchParams(location.search).has('debug')) {
+  window.__setBoss = (f) => { bossHp = bossMaxHp * f; };
+  window.__dbg = () => ({
+    phase, bossHp: Math.round(bossHp), bossMaxHp, bossPhase, timeLeft: Math.round(timeLeft), outcome,
+    segs: segments.length, hunters: hunters.length, venoms: venoms.length,
+    hostHp: hostHunter ? Math.round(hostHunter.hp) : null, dmg: damageReport(),
+    me: hostHunter ? [hostHunter.vehicle.position.x, hostHunter.vehicle.position.z] : null,
+    head: segments.length ? [segments[0].position.x, segments[0].position.z] : null,
+    tail: segments.length ? [segments[segments.length - 2].position.x, segments[segments.length - 2].position.z] : null,
+    dashReady: hostHunter ? hostHunter.dashReadyAt <= gameTime : false,
+    venomPos: venoms.map(v => [v.x, v.z])
+  });
+}

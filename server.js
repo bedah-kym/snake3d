@@ -137,7 +137,7 @@ wss.on('connection', (ws) => {
 
     if (msg.t === 'input') {
       const room = roomOf(ws);
-      if (room && ws.role === 'client') send(room.host, { t: 'input', id: ws.id, dir: msg.dir });
+      if (room && ws.role === 'client') send(room.host, { t: 'input', id: ws.id, dir: msg.dir, dash: !!msg.dash });
       return;
     }
 
