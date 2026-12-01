@@ -127,6 +127,12 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.t === 'skip') {
+      const room = roomOf(ws);
+      if (room && ws.role === 'client') send(room.host, { t: 'skip', id: ws.id });
+      return;
+    }
+
     if (msg.t === 'state') {
       const room = roomOf(ws);
       if (room && ws.role === 'host') {

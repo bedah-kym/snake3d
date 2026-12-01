@@ -660,7 +660,7 @@ function makeSnake(id, name, ci, bot) {
     cells: [], prev: [], disp: [], dir: { x: 1, y: 0 }, queue: [],
     alive: false, respawnAt: 0, shieldUntil: 0, shield: false,
     boost: false, boostOn: false, burnAcc: 0, stepAcc: 0, grow: 0,
-    kills: 0, peak: 0, target: null,
+    kills: 0, peak: 0, target: null, deaths: 0, golds: 0, bigCut: 0,
     persona: bot ? (BOT_PERSONA[name] || 'greedy') : null,
     vis: makeVisual(name, color)
   };
@@ -763,10 +763,12 @@ function refillFood() {
   }
 }
 
-function pushFeed(text, color) {
+function pushFeed(text, color, extra) {
   if (mode === 'menu') return; // attract mode stays quiet
-  feed.push({ seq: ++feedSeq, text, color });
+  const e = { seq: ++feedSeq, text, color, ...(extra || {}) };
+  feed.push(e);
   if (feed.length > 6) feed.shift();
+  if (mode !== 'client') reactToFeed(e);
 }
 
 const deathLog = { wall: 0, shrink: 0, self: 0, head: 0, cut: 0, gold: 0 };
@@ -779,30 +781,48 @@ function killSnake(s, killer, cause) {
   for (let i = 0; i < s.cells.length; i++) if (i % 2 === 0 || i < 4) addFood(s.cells[i].x, s.cells[i].y, s.ci);
   const h = s.cells[0];
   if (h) spawnBurst(new THREE.Vector3(h.x, 0.6, h.y), s.color, 70, 7, 1);
+  s.deaths++;
+  const lost = s.cells.length;
   if (killer && killer !== s) {
     killer.kills++;
-    pushFeed(`${killer.name} cut off ${s.name} (${s.cells.length})`, killer.color);
+    killer.bigCut = Math.max(killer.bigCut, lost);
+    // Rivalries last the whole session: who keeps getting whom, and revenge.
+    const pair = killer.id + '>' + s.id;
+    rivals.set(pair, (rivals.get(pair) || 0) + 1);
+    const revenge = lastKiller.get(killer.id) === s.id;
+    if (revenge) lastKiller.delete(killer.id);
+    lastKiller.set(s.id, killer.id);
+    pushFeed(`${revenge ? 'REVENGE! ' : ''}${killer.name} cut off ${s.name} (${lost})`, killer.color,
+      { killer: killer.id, killerName: killer.name, victim: s.id, victimName: s.name, n: rivals.get(pair), revenge, lost });
   } else {
-    pushFeed(`${s.name} ${cause === 'wall' ? 'hit the wall' : cause === 'head' ? 'bumped heads' : 'bit itself'}`, s.color);
+    pushFeed(`${s.name} ${cause === 'wall' ? 'hit the wall' : cause === 'head' ? 'bumped heads' : 'bit itself'}`, s.color,
+      { victim: s.id, cause });
   }
   s.cells = [];
   s.prev = [];
   s.queue = [];
   occDirty = true;
-  if (mode !== 'client') {
-    if (s.id === myId) onMyDeath(killer && killer !== s ? killer.name : null, cause);
-    if (killer && killer.id === myId && killer !== s) onMyKill(s.name);
-  }
 }
 
-function onMyDeath(killerName, cause) {
-  soundDie();
-  shake = 0.6;
-  showBanner(killerName ? `Cut off by ${killerName}!` : cause === 'wall' ? 'You hit the wall!' : 'Ouch!', 'bad');
-}
-function onMyKill(name) {
-  soundKill();
-  showBanner(`You cut off ${name}!`, 'good');
+// Personal moments, driven by feed events so host and clients share one path.
+const rivals = new Map();       // 'killerId>victimId' -> count (this session)
+const lastKiller = new Map();   // victimId -> who last cut them off
+let lastReacted = 0;
+function reactToFeed(e) {
+  if (!e || e.seq <= lastReacted) return;
+  lastReacted = e.seq;
+  if (e.victim === myId) {
+    soundDie();
+    shake = 0.6;
+    if (e.killer) {
+      showBanner(e.n >= 2 ? `${e.killerName} got you ×${e.n} — revenge?` : `Cut off by ${e.killerName}!`, 'bad');
+    } else {
+      showBanner(e.cause === 'wall' ? 'You hit the wall!' : e.cause === 'head' ? 'Head-on!' : 'Ouch!', 'bad');
+    }
+  } else if (e.killer === myId) {
+    if (e.revenge) { soundWin(); shake = 0.3; showBanner(`REVENGE on ${e.victimName}!`, 'good'); }
+    else { soundKill(); showBanner(e.lost >= 20 ? `Huge cut-off! ${e.victimName} (${e.lost})` : `You cut off ${e.victimName}!`, 'good'); }
+  }
 }
 
 function stepSnake(s) {
@@ -833,7 +853,7 @@ function stepSnake(s) {
     const gold = f.c === -2;
     s.grow += gold ? GOLD_VALUE : 1;
     spawnBurst(new THREE.Vector3(nh.x, 0.5, nh.y), foodColor(f.c), gold ? 60 : 8, gold ? 6 : 2.5, gold ? 0.9 : 0.35);
-    if (gold) deathLog.gold++;
+    if (gold) { deathLog.gold++; s.golds++; }
     if (gold) pushFeed(`${s.name} grabbed the golden fruit (+${GOLD_VALUE})`, 0xffd23a);
     if (s.id === myId && mode !== 'client') { if (gold) { soundGold(); showBanner('+' + GOLD_VALUE + '!', 'good'); } else soundEat(); }
   }
@@ -1028,9 +1048,14 @@ function startRound() {
   arenaA = A;
   placeWalls(A);
   nextGoldAt = gameTime + COUNTDOWN + 8;
+  crownId = null;
+  personalBestShown = false;
   for (const s of snakes.values()) {
     s.kills = 0;
     s.peak = 0;
+    s.deaths = 0;
+    s.golds = 0;
+    s.bigCut = 0;
     s.alive = false;
     s.cells = [];
     occDirty = true;
@@ -1050,12 +1075,15 @@ function startRound() {
 
 function standings() {
   return [...snakes.values()]
-    .map(s => ({ id: s.id, name: s.name, color: s.color, len: s.alive ? s.cells.length : 0, kills: s.kills, peak: s.peak, alive: s.alive }))
+    .map(s => ({ id: s.id, name: s.name, color: s.color, len: s.alive ? s.cells.length : 0, kills: s.kills, peak: s.peak, alive: s.alive, deaths: s.deaths, golds: s.golds, bigCut: s.bigCut }))
     .sort((a, b) => b.len - a.len || b.kills - a.kills || b.peak - a.peak);
 }
 
+const NEXT_ROUND = 8;
+let nextRoundAt = 0;
 function endRound() {
   phase = 'over';
+  nextRoundAt = gameTime + NEXT_ROUND;
   results = standings();
   showResults(results);
   if (mode === 'host') sendState();
@@ -1065,13 +1093,35 @@ function showResults(rows) {
   const mineIdx = rows.findIndex(r => r.id === myId);
   const mine = rows[mineIdx];
   const win = mineIdx === 0;
-  if (mine && mine.peak > bestLen) {
-    bestLen = mine.peak;
-    try { localStorage.setItem('snakePartyBest', String(bestLen)); } catch { /* ignore */ }
+  const records = [];
+  if (mine) {
+    const rec = (k, v, label) => {
+      const old = Number(readStore(k) || 0);
+      if (v > old) {
+        try { localStorage.setItem(k, String(v)); } catch { /* ignore */ }
+        if (old > 0) records.push(`New best ${label}: ${v}!`);
+      }
+    };
+    rec('snakePartyBest', mine.peak, 'length');
+    rec('snakePartyBestKills', mine.kills, 'cut-offs in a round');
+    rec('snakePartyBestGold', mine.golds || 0, 'golden fruit');
+    bestLen = Math.max(bestLen, mine.peak);
   }
   if (win) soundWin();
   overlayTitle.textContent = win ? 'You win! 🏆' : rows[0] ? `${rows[0].name} wins!` : 'Round over';
-  overlayText.textContent = mine ? `You finished #${mineIdx + 1} · ${mine.kills} cut-offs · longest ${mine.peak}` : 'Round over';
+  let line = 'Round over';
+  if (mine) {
+    if (win) {
+      const lead = rows[1] ? mine.len - rows[1].len : 0;
+      line = lead <= 3 && rows[1] ? `By a whisker — just ${lead} ahead of ${rows[1].name}!` : `You finished #1 with ${mine.len} · ${mine.kills} cut-offs`;
+    } else if (!mine.alive) {
+      line = `You were out at the buzzer — ${rows[0].name} won with ${rows[0].len}.`;
+    } else {
+      const gap = rows[0].len - mine.len;
+      line = gap <= 8 ? `So close! Just ${gap} short of 1st.` : `#${mineIdx + 1} — ${gap} short of ${rows[0].name}.`;
+    }
+  }
+  overlayText.textContent = line + (records.length ? '\n' + records.join('  ') : '');
   resultsEl.replaceChildren();
   const table = document.createElement('table');
   const headRow = document.createElement('tr');
@@ -1096,15 +1146,45 @@ function showResults(rows) {
     table.append(tr);
   });
   resultsEl.append(table);
+  // Highlights: something for more than just the winner.
+  const award = (title, key, unit, min = 1) => {
+    const best = [...rows].sort((a, b) => (b[key] || 0) - (a[key] || 0))[0];
+    if (best && (best[key] || 0) >= min) return { title, name: best.name, color: best.color, v: `${best[key]} ${unit}`, mine: best.id === myId };
+    return null;
+  };
+  const awards = [
+    award('Biggest cut-off', 'bigCut', 'long', 5),
+    award('Cut-off king', 'kills', 'cut-offs', 2),
+    award('Gold digger', 'golds', 'golden', 1),
+    award('Longest snake', 'peak', 'long', 5)
+  ].filter(Boolean);
+  const survivor = [...rows].filter(r => r.alive).sort((a, b) => (a.deaths || 0) - (b.deaths || 0))[0];
+  if (survivor && (survivor.deaths || 0) === 0) awards.push({ title: 'Untouchable', name: survivor.name, color: survivor.color, v: 'never cut off', mine: survivor.id === myId });
+  if (awards.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'awards';
+    for (const a of awards) {
+      const chip = document.createElement('div');
+      chip.className = 'award' + (a.mine ? ' mine' : '');
+      chip.style.borderColor = hex(a.color);
+      const t = document.createElement('span'); t.className = 't'; t.textContent = a.title;
+      const n = document.createElement('b'); n.textContent = a.name;
+      const v = document.createElement('span'); v.className = 'v'; v.textContent = a.v;
+      chip.append(t, n, v);
+      wrap.append(chip);
+    }
+    resultsEl.append(wrap);
+  }
   resultsEl.style.display = 'block';
   howto.style.display = 'none';
   menuBtns.style.display = 'none';
   joinBtns.style.display = 'none';
   nameInput.style.display = 'none';
   $('botLevelWrap').style.display = 'none';
-  startBtn.style.display = mode === 'client' ? 'none' : 'inline-block';
-  startBtn.textContent = mode === 'host' ? 'Next Round' : 'Play Again';
-  roomLine.textContent = mode === 'client' ? 'Waiting for the host to start the next round…' : '';
+  startBtn.style.display = 'inline-block';
+  startBtn.disabled = false;
+  startBtn.textContent = mode === 'client' ? "I'm ready" : 'Play Now';
+  roomLine.textContent = '';
   overlay.classList.remove('hidden');
   updateBest();
 }
@@ -1163,6 +1243,10 @@ function updateShrink() {
 function isBoosting(s) { return s.boost && s.cells.length + s.grow > MIN_BOOST_LEN; }
 
 function hostUpdate(dt) {
+  if (phase === 'over' && (mode === 'local' || mode === 'host')) {
+    if (gameTime >= nextRoundAt) startRound();
+    return;
+  }
   if (phase === 'countdown') {
     const left = countdownEnd - gameTime;
     const n = Math.ceil(left);
@@ -1218,7 +1302,13 @@ function updateBest() { hudBest.textContent = bestLen ? String(bestLen) : '—';
 updateBest();
 
 let boardKey = '';
+let crownId = null;
+let personalBestShown = false;
 function updateHud() {
+  if (phase === 'over' && mode !== 'menu') {
+    const left = Math.ceil(mode === 'client' ? clientNext : nextRoundAt - gameTime);
+    roomLine.textContent = left > 0 ? `Next round in ${left}…` : 'Starting…';
+  }
   const playing = mode !== 'menu' && (phase === 'countdown' || phase === 'playing');
   document.body.classList.toggle('in-round', playing);
   document.body.classList.toggle('touch', IS_TOUCH && playing);
@@ -1228,16 +1318,35 @@ function updateHud() {
   hudLen.textContent = m && m.alive ? String(m.cells.length) : '—';
   hudKills.textContent = m ? String(m.kills) : '0';
   hudRank.textContent = rank >= 0 ? '#' + (rank + 1) + '/' + rows.length : '—';
+  if (playing && phase === 'playing') {
+    // Crown changes hands only on a strict overtake (no flicker on ties).
+    const top = rows[0];
+    const holder = rows.find(r => r.id === crownId);
+    if (top && top.len > 0 && (!holder || top.len > holder.len) && top.id !== crownId) {
+      const prev = crownId;
+      crownId = top.id;
+      if (timeLeft < 25 && prev) {
+        if (prev === myId) { showBanner('Crown lost!', 'bad'); soundTick(); }
+        else if (crownId === myId) { showBanner('You took the crown!', 'good'); soundGo(); }
+      }
+    }
+    if (m && m.alive && !personalBestShown && bestLen >= 10 && m.cells.length > bestLen) {
+      personalBestShown = true;
+      showBanner('New personal best!', 'good');
+      soundGold();
+    }
+  }
   timerEl.textContent = fmtTime(timeLeft);
   timerEl.classList.toggle('urgent', phase === 'playing' && timeLeft < 15);
   // leaderboard (rebuild only when it changes)
-  const bk = rows.map(r => r.id + r.len + r.alive).join('|');
+  const bk = crownId + rows.map(r => r.id + r.len + r.alive).join('|');
   if (bk !== boardKey) {
     boardKey = bk;
     boardEl.replaceChildren();
     for (const r of rows.slice(0, 8)) {
       const li = document.createElement('li');
       if (r.id === myId) li.className = 'me';
+      if (r.id === crownId) li.classList.add('crown');
       if (!r.alive) li.classList.add('dead');
       const dot = document.createElement('span');
       dot.className = 'dot';
@@ -1321,6 +1430,7 @@ function sendState() {
     phase,
     timeLeft: Math.round(timeLeft * 10) / 10,
     cd: phase === 'countdown' ? Math.max(0, countdownEnd - gameTime) : 0,
+    next: phase === 'over' ? Math.max(0, nextRoundAt - gameTime) : 0,
     a: arenaA,
     snakes: [...snakes.values()].map(s => [
       s.id, s.name, s.ci, s.alive ? 1 : 0, s.kills, s.boostOn ? 1 : 0, s.shield ? 1 : 0,
@@ -1335,12 +1445,13 @@ function sendState() {
 
 // --- Client mirror ---
 let clientRole = null;
-let clientWasAlive = false;
+let clientNext = 0;
 let clientShownResults = false;
 function applyState(st) {
   const prevPhase = phase;
   phase = st.phase;
   timeLeft = st.timeLeft;
+  clientNext = st.next || 0;
   if (typeof st.a === 'number' && st.a !== arenaA) {
     if (st.a < arenaA && arenaA === A) showBanner('The walls are closing in!', 'bad');
     arenaA = st.a;
@@ -1350,6 +1461,7 @@ function applyState(st) {
     const n = Math.ceil(st.cd);
     if (n !== lastCount && n > 0) { lastCount = n; showBanner(String(n)); soundTick(); }
   } else if (prevPhase === 'countdown' && phase === 'playing') { showBanner('GO!', 'good'); soundGo(); }
+  if (phase === 'countdown' && prevPhase !== 'countdown') { crownId = null; personalBestShown = false; }
   if (phase !== 'countdown') lastCount = -1;
 
   const seen = new Set();
@@ -1375,21 +1487,8 @@ function applyState(st) {
   for (let i = 0; i < f.length; i += 3) food.set(key(f[i], f[i + 1]), { x: f[i], y: f[i + 1], c: f[i + 2], born: 0 });
 
   // feed + my own death/kill moments
-  for (const e of st.feed || []) {
-    if (e.seq <= lastFeedSeen) continue;
-    const mine = me();
-    if (mine && e.text.startsWith(mine.name + ' cut off ')) soundKill();
-  }
+  for (const e of st.feed || []) reactToFeed(e);
   feed = st.feed || [];
-  const m = me();
-  if (m) {
-    if (clientWasAlive && !m.alive && phase === 'playing') {
-      soundDie(); shake = 0.6;
-      const last = feed[feed.length - 1];
-      showBanner(last && last.text.includes('cut off ' + m.name) ? 'Cut off!' : 'Ouch!', 'bad');
-    }
-    clientWasAlive = m.alive;
-  }
   if (phase === 'over' && st.results && !clientShownResults) { clientShownResults = true; showResults(st.results); }
   if (phase !== 'over' && clientShownResults) { clientShownResults = false; hideOverlay(); }
   if ((phase === 'countdown' || phase === 'playing') && clientRole) hideOverlay();
@@ -1606,7 +1705,9 @@ $('btnSpectate').addEventListener('click', () => chooseRole('spectator'));
 beginBtn.addEventListener('click', () => startRound());
 startBtn.addEventListener('click', () => {
   if (mode === 'local' || mode === 'host') startRound();
+  else if (mode === 'client') { net.send({ t: 'skip' }); startBtn.disabled = true; startBtn.textContent = 'Ready!'; }
 });
+net.on('skip', () => { if (mode === 'host' && phase === 'over') startRound(); });
 
 // ---------------------------------------------------------------------------
 // Input: arrows/WASD to turn, Space/Shift to boost, swipe or D-pad on touch
@@ -1634,6 +1735,7 @@ window.addEventListener('keydown', e => {
     if (e.key === 'Enter') $('btnLocal').click();
     return;
   }
+  if (e.key === 'Enter' && phase === 'over' && mode !== 'menu') { startBtn.click(); return; }
   if (e.code === 'Space' || e.key === 'Shift') { e.preventDefault(); setBoost(true); return; }
   if ((e.key === 'p' || e.key === 'P') && mode === 'local') { paused = !paused; showBanner(paused ? 'Paused' : 'Go!'); return; }
   const d = KEYS[e.key];
