@@ -1811,7 +1811,7 @@ stickZone.addEventListener('pointermove', e => {
 // While the stick is held, keep steering the snake toward it (called every frame).
 // Pulling straight back makes a tight U-turn: sidestep, then reverse.
 function stickSteer(now) {
-  if (!stick || !stick.dir) return;
+  if (!stick || !stick.dir || controls !== 'joystick') return;
   const m = me();
   if (!m || !m.alive) return;
   const cur = m.queue && m.queue.length ? m.queue[m.queue.length - 1] : m.dir;
@@ -1828,6 +1828,70 @@ function stickSteer(now) {
 for (const ev of ['pointerup', 'pointercancel']) {
   stickZone.addEventListener(ev, e => { if (stick && e.pointerId === stick.id) resetStick(); });
 }
+
+// --- Other touch schemes: arrows, swipe, relative turn buttons ---
+const CONTROLS = ['joystick', 'arrows', 'swipe', 'turn'];
+let controls = readStore('snakePartyControls');
+if (!CONTROLS.includes(controls)) controls = 'joystick';
+document.body.dataset.controls = controls;
+document.body.classList.toggle('is-touch', IS_TOUCH);
+const controlsSel = $('controlsSel');
+controlsSel.value = controls;
+controlsSel.addEventListener('change', () => {
+  controls = controlsSel.value;
+  document.body.dataset.controls = controls;
+  resetStick();
+  try { localStorage.setItem('snakePartyControls', controls); } catch { /* ignore */ }
+});
+const buzz = () => { try { navigator.vibrate && navigator.vibrate(8); } catch { /* ignore */ } };
+
+const PAD_DIRS = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
+document.querySelectorAll('#dpad .pad').forEach(btn => {
+  btn.addEventListener('pointerdown', e => { e.preventDefault(); turn(PAD_DIRS[btn.dataset.dir]); btn.classList.add('active'); buzz(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, () => btn.classList.remove('active'));
+});
+
+// Turn buttons steer relative to where the head is going. Remember the last
+// requested heading so a quick double-tap makes a clean U-turn.
+let heading = null, headingAt = 0;
+function currentHeading() {
+  const m = me();
+  if (heading && performance.now() - headingAt < 400) return heading;
+  if (!m) return { x: 1, y: 0 };
+  return m.queue && m.queue.length ? m.queue[m.queue.length - 1] : m.dir;
+}
+document.querySelectorAll('.tbtn').forEach(btn => {
+  btn.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const h = currentHeading();
+    const d = btn.dataset.turn === 'left' ? { x: h.y, y: -h.x } : { x: -h.y, y: h.x };
+    turn(d);
+    heading = d; headingAt = performance.now();
+    btn.classList.add('active');
+    buzz();
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, () => btn.classList.remove('active'));
+});
+
+// Swipe: the turn fires as soon as the finger has moved far enough (not on
+// lift), and the origin resets so one long drag can chain several turns.
+const swipeZone = $('swipeZone');
+let swipe = null;
+swipeZone.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  try { swipeZone.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  swipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  swipeZone.classList.add('used');
+});
+swipeZone.addEventListener('pointermove', e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (Math.hypot(dx, dy) < 22) return;
+  turn(Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) });
+  buzz();
+  swipe.x = e.clientX; swipe.y = e.clientY;
+});
+for (const ev of ['pointerup', 'pointercancel']) swipeZone.addEventListener(ev, () => { swipe = null; });
 
 // Phones: the leaderboard is a compact chip; tap it to see everyone.
 boardEl.addEventListener('click', () => boardEl.classList.toggle('open'));

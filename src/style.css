@@ -237,8 +237,8 @@ body.in-round #timer, body.in-round #board, body.in-round #feed { display: block
   -webkit-user-select: text;
   user-select: text;
 }
-#botLevelWrap { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
-#botLevel {
+#controlsWrap, #botLevelWrap { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+#controlsSel, #botLevel {
   font: inherit;
   background: #141a26;
   color: var(--text);
@@ -435,3 +435,49 @@ body.touch #touchpad { display: block !important; }
 .award.mine b { color: var(--accent); }
 #board li.crown .nm::after { content: ' ♛'; color: #ffd23a; }
 #start:disabled { opacity: 0.6; cursor: default; }
+
+/* ---- Control schemes (only the chosen one is shown) ---- */
+#controlsWrap { display: none; }
+body.is-touch #controlsWrap { display: flex; }
+.ctl { display: none !important; }
+body[data-controls="joystick"] .ctl-joystick,
+body[data-controls="swipe"] .ctl-swipe { display: block !important; }
+body[data-controls="arrows"] .ctl-arrows { display: grid !important; }
+body[data-controls="turn"] .ctl-turn { display: flex !important; }
+
+#swipeZone { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+#swipeHint {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  font-size: 12px; color: rgba(255, 255, 255, 0.7); text-shadow: 0 1px 3px #000; white-space: nowrap;
+}
+#swipeZone.used #swipeHint { display: none; }
+
+#dpad {
+  position: absolute; left: 18px; bottom: 26px;
+  grid-template-columns: repeat(3, 66px); grid-template-rows: repeat(3, 66px); gap: 8px;
+  pointer-events: auto; touch-action: none;
+}
+#dpad .pad {
+  background: rgba(30, 36, 48, 0.55); border: 1px solid #3a4256; border-radius: 16px;
+  font-size: 24px; padding: 0; touch-action: none; -webkit-tap-highlight-color: transparent;
+}
+#dpad .pad.active { background: var(--accent); color: #08140c; }
+#dpad .pad[data-dir="up"] { grid-column: 2; grid-row: 1; }
+#dpad .pad[data-dir="left"] { grid-column: 1; grid-row: 2; }
+#dpad .pad[data-dir="right"] { grid-column: 3; grid-row: 2; }
+#dpad .pad[data-dir="down"] { grid-column: 2; grid-row: 3; }
+
+.tbtn {
+  position: absolute; bottom: 28px; width: 104px; height: 104px; padding: 0;
+  flex-direction: column; align-items: center; justify-content: center;
+  border-radius: 50%; font-size: 38px; line-height: 1;
+  background: rgba(30, 36, 48, 0.55); border: 2px solid rgba(255, 255, 255, 0.3);
+  pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent;
+}
+.tbtn small { font-size: 11px; font-weight: 700; margin-top: 4px; letter-spacing: 0.5px; }
+.tbtn[data-turn="left"] { left: 22px; }
+.tbtn[data-turn="right"] { right: 22px; }
+.tbtn.active { background: var(--accent); color: #08140c; }
+/* with turn buttons, boost sits between them */
+body[data-controls="turn"] #boostBtn { right: auto; left: 50%; bottom: 40px; transform: translateX(-50%); width: 80px; height: 80px; }
+body[data-controls="turn"] #boostBtn.active { transform: translateX(-50%) scale(0.95); }

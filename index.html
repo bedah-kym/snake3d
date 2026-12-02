@@ -36,10 +36,19 @@
       </div>
 
       <div id="touchpad">
-        <div id="stickZone">
+        <div id="stickZone" class="ctl ctl-joystick">
           <div id="stickBase"><div id="stickKnob"></div></div>
           <span id="stickHint">Hold &amp; drag to steer</span>
         </div>
+        <div id="swipeZone" class="ctl ctl-swipe"><span id="swipeHint">Swipe anywhere to turn</span></div>
+        <div id="dpad" class="ctl ctl-arrows">
+          <button class="pad" data-dir="up" type="button">▲</button>
+          <button class="pad" data-dir="left" type="button">◀</button>
+          <button class="pad" data-dir="right" type="button">▶</button>
+          <button class="pad" data-dir="down" type="button">▼</button>
+        </div>
+        <button class="tbtn ctl ctl-turn" data-turn="left" type="button">↺<small>Left</small></button>
+        <button class="tbtn ctl ctl-turn" data-turn="right" type="button">↻<small>Right</small></button>
         <button id="boostBtn" type="button">BOOST</button>
       </div>
 
@@ -47,7 +56,7 @@
         <h1 id="overlayTitle">Snake Party 3D</h1>
         <p id="overlayText">Eat to grow. Cut off your friends. Be the biggest snake when time runs out.</p>
         <ul id="howto">
-          <li><b>Turn</b> arrows / WASD · swipe on phones</li>
+          <li><b>Turn</b> arrows / WASD · on phones, pick your touch controls below</li>
           <li><b>Boost</b> hold Space — fast, but it burns your length</li>
           <li>If your head hits another snake, you're out — and you drop your body as food</li>
           <li>Grab the <b>golden fruit</b> for +5 · the walls close in for the last 30 seconds</li>
@@ -59,6 +68,14 @@
             <option value="easy">Easy — relaxed</option>
             <option value="normal">Normal — sneaky</option>
             <option value="hard">Hard — ruthless</option>
+          </select>
+        </label>
+        <label id="controlsWrap">Touch controls
+          <select id="controlsSel">
+            <option value="joystick">Joystick — drag to steer</option>
+            <option value="arrows">Arrows — tap a direction</option>
+            <option value="swipe">Swipe — flick anywhere</option>
+            <option value="turn">Turn buttons — left / right</option>
           </select>
         </label>
         <div id="menuBtns">
