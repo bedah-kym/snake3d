@@ -1521,15 +1521,18 @@ function clientUpdate(dt) {
 
 // --- Join links / QR ---
 async function computeJoinUrl(room) {
-  const q = '?room=' + room;
+  const peerParam = new URLSearchParams(location.search).get('peer');
+  const q = '?room=' + room + (peerParam ? '&peer=' + encodeURIComponent(peerParam) : '');
+  const here = location.origin + location.pathname;
+  if (net.mode === 'p2p') return here + q; // online: the same page, anywhere
   const hn = location.hostname;
-  if (hn && hn !== 'localhost' && hn !== '127.0.0.1') return location.origin + '/' + q;
+  if (hn && hn !== 'localhost' && hn !== '127.0.0.1') return here + q;
   try {
-    const info = await (await fetch('/netinfo')).json();
+    const info = await (await fetch('netinfo')).json();
     const pickU = info.urls.find(u => u.tail) || info.urls[0];
-    if (pickU) return `http://${pickU.address}:${info.port}/${q}`;
+    if (pickU) return `http://${pickU.address}:${info.port}${location.pathname}${q}`;
   } catch { /* fall through */ }
-  return location.origin + '/' + q;
+  return here + q;
 }
 function showJoinQR(room) {
   qrPanel.style.display = 'block';
@@ -1579,7 +1582,11 @@ net.on('joined', m => {
   $('botLevelWrap').style.display = 'none';
   roomLine.textContent = '';
 });
-net.on('error', m => { roomLine.textContent = m.msg || 'Error'; });
+net.on('error', m => {
+  roomLine.textContent = m.msg || 'Error';
+  if (mode === 'host' && phase === 'lobby' && !roomCode) { mode = 'menu'; overlay.classList.remove('hidden'); }
+  if (mode === 'client' && !clientRole) { mode = 'menu'; menuBtns.style.display = 'flex'; overlay.classList.remove('hidden'); }
+});
 net.on('role', m => {
   if (mode !== 'host') return;
   const nm = String(m.name || 'Player').slice(0, 14) || 'Player';
@@ -1683,7 +1690,7 @@ $('btnHost').addEventListener('click', () => {
   food.clear();
   phase = 'lobby';
   roomLine.textContent = 'Connecting…';
-  net.connect().then(() => net.send({ t: 'host' })).catch(() => { roomLine.textContent = 'No server — run: npm start'; mode = 'menu'; });
+  net.connect().then(() => net.send({ t: 'host' })).catch(() => { roomLine.textContent = 'Could not start online play.'; mode = 'menu'; });
 });
 function startJoin(code) {
   code = (code || prompt('Enter party code (e.g. ABCD)') || '').trim().toUpperCase();
@@ -1693,7 +1700,7 @@ function startJoin(code) {
   clearSnakes();
   food.clear();
   roomLine.textContent = 'Connecting…';
-  net.connect().then(() => net.send({ t: 'join', room: code })).catch(() => { roomLine.textContent = 'No server — run: npm start'; });
+  net.connect().then(() => net.send({ t: 'join', room: code })).catch(() => { roomLine.textContent = 'Could not connect.'; });
 }
 $('btnJoin').addEventListener('click', () => { begin(); startJoin(); });
 function chooseRole(role) {
@@ -1919,6 +1926,23 @@ function attract() {
 attract();
 tick();
 
+// Browsers stop requestAnimationFrame in background tabs. If the host switches
+// away, a worker timer keeps the round running for everyone else.
+try {
+  const w = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50)'], { type: 'text/javascript' })));
+  let last = performance.now();
+  w.onmessage = () => {
+    const now = performance.now();
+    const dt = Math.min((now - last) / 1000, 0.25);
+    last = now;
+    if (!document.hidden || mode !== 'host' || paused) return;
+    // advance in small slices so collisions stay exact
+    for (let t = dt; t > 0; t -= 0.05) { const d = Math.min(0.05, t); gameTime += d; hostUpdate(d); }
+    for (const sn of snakes.values()) sn.shield = sn.alive && gameTime < sn.shieldUntil;
+    sendState();
+  };
+} catch { /* no workers: the round pauses while the host's tab is hidden */ }
+
 const roomParam = new URLSearchParams(location.search).get('room');
 if (roomParam) startJoin(roomParam);
 
@@ -1930,6 +1954,7 @@ if (new URLSearchParams(location.search).has('debug')) {
     feed: feed.map(f => f.text)
   });
   window.__end = () => { timeLeft = 0.01; };
+  window.__dbgDir = (name) => { const sn = [...snakes.values()].find(x => x.name === name); return sn ? sn.dir : null; };
   // Fast-forward the host simulation without rendering (bot benchmarks).
   window.__sim = (sec, level) => {
     if (level) botLevel = level;
