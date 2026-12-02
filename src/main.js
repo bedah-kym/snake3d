@@ -1830,9 +1830,9 @@ for (const ev of ['pointerup', 'pointercancel']) {
 }
 
 // --- Other touch schemes: arrows, swipe, relative turn buttons ---
-const CONTROLS = ['joystick', 'arrows', 'swipe', 'turn'];
+const CONTROLS = ['swipe', 'joystick', 'arrows', 'turn'];
 let controls = readStore('snakePartyControls');
-if (!CONTROLS.includes(controls)) controls = 'joystick';
+if (!CONTROLS.includes(controls)) controls = 'swipe';
 document.body.dataset.controls = controls;
 document.body.classList.toggle('is-touch', IS_TOUCH);
 const controlsSel = $('controlsSel');
